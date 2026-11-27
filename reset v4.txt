@@ -1,0 +1,1824 @@
+-- Reset Player Advanced Hub (Extracted from ODH Plugin + Inspired by Speed Boost V1)
+-- Standalone script with a clean dark UI, hold-and-drag undocking, keybinds, role/target controls, and Maid cleanup.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local StarterGui = game:GetService("StarterGui")
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+local function getPlayerGui()
+    return LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui")
+end
+
+-- ==========================================
+-- Theme Palette (Inspired by Speed Boost V1)
+-- ==========================================
+local UI = {
+    Shell = Color3.fromRGB(15, 18, 25),
+    Card = Color3.fromRGB(24, 28, 39),
+    CardAlt = Color3.fromRGB(29, 34, 47),
+    Input = Color3.fromRGB(11, 13, 19),
+    Line = Color3.fromRGB(45, 52, 70),
+    Text = Color3.fromRGB(241, 245, 249),
+    Muted = Color3.fromRGB(148, 163, 184),
+    Green = Color3.fromRGB(34, 197, 94),
+    GreenDark = Color3.fromRGB(9, 24, 14),
+    Accent = Color3.fromRGB(45, 212, 191),
+    Sky = Color3.fromRGB(56, 189, 248),
+    Orange = Color3.fromRGB(251, 146, 60),
+    Purple = Color3.fromRGB(167, 139, 250),
+    Pink = Color3.fromRGB(244, 114, 182),
+    Recall = Color3.fromRGB(234, 179, 8),
+    Close = Color3.fromRGB(239, 68, 68),
+}
+
+-- ==========================================
+-- Maid Utility
+-- ==========================================
+local Maid = {}
+Maid.__index = Maid
+
+function Maid.new()
+    return setmetatable({ _tasks = {}, _destroyed = false }, Maid)
+end
+
+function Maid:GiveTask(taskItem)
+    if self._destroyed then
+        self:_cleanupTask(taskItem)
+        return
+    end
+    table.insert(self._tasks, taskItem)
+    return taskItem
+end
+
+function Maid:_cleanupTask(taskItem)
+    local t = typeof(taskItem)
+    if t == "RBXScriptConnection" then
+        pcall(function() taskItem:Disconnect() end)
+    elseif t == "Instance" then
+        pcall(function() taskItem:Destroy() end)
+    elseif t == "function" then
+        pcall(taskItem)
+    elseif t == "table" and type(taskItem.Destroy) == "function" then
+        pcall(function() taskItem:Destroy() end)
+    elseif t == "thread" then
+        pcall(function() task.cancel(taskItem) end)
+    end
+end
+
+function Maid:DoCleaning()
+    if self._destroyed then return end
+    self._destroyed = true
+    for _, taskItem in ipairs(self._tasks) do
+        self:_cleanupTask(taskItem)
+    end
+    self._tasks = {}
+end
+
+function Maid:Destroy()
+    self:DoCleaning()
+end
+
+local RootMaid = Maid.new()
+
+-- ==========================================
+-- Executor & Storage Helpers
+-- ==========================================
+local function Notify(title, text, duration)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = tostring(title or "Reset Player"),
+            Text = tostring(text or ""),
+            Duration = tonumber(duration) or 2.5
+        })
+    end)
+end
+
+local function getGuiParent()
+    local ok, hui = pcall(function()
+        return gethui and gethui()
+    end)
+    if ok and typeof(hui) == "Instance" then
+        return hui
+    end
+    local okCore, cg = pcall(function()
+        return CoreGui
+    end)
+    if okCore and typeof(cg) == "Instance" then
+        local canUse = pcall(function()
+            local probe = Instance.new("Folder")
+            probe.Parent = cg
+            probe:Destroy()
+        end)
+        if canUse then return cg end
+    end
+    return getPlayerGui()
+end
+
+local SAVE_FILE = "ResetPlayerV2_Layout.json"
+
+local function loadLayoutData()
+    local ok, decoded = pcall(function()
+        if isfile and readfile and isfile(SAVE_FILE) then
+            return HttpService:JSONDecode(readfile(SAVE_FILE))
+        end
+    end)
+    if ok and type(decoded) == "table" then
+        return decoded
+    end
+    return {}
+end
+
+local function saveLayoutData(data)
+    pcall(function()
+        if writefile then
+            writefile(SAVE_FILE, HttpService:JSONEncode(data))
+        end
+    end)
+end
+
+local layoutCache = loadLayoutData()
+layoutCache.positions = layoutCache.positions or {}
+local savedPositions = layoutCache.positions
+
+local muteButtonSounds = false
+local buttonsLocked = false
+
+-- ==========================================
+-- Core Reset / Fling Engine
+-- ==========================================
+local primaryTarget = nil
+local selectedPlayers = {}
+local whitelist = {}
+
+local FIXED_RESET_DURATION = 1.0
+local FIXED_VERTICAL_STUDS = -1.3
+local loopResetDelay = 1.0
+local resetAuraDist = 15.0
+local intensityMultiplier = 1.0
+local autoRestoreOnDeath = true
+
+local lastResetAttempt = 0
+local RESET_COORDINATE_COOLDOWN = 0.35
+local isGlobalResetting = false
+local activeResetCount = 0
+
+local function setRootReference(root, target)
+    pcall(function()
+        if sethiddenproperty and InstanceHandle then
+            sethiddenproperty(root, "PhysicsRepRootRef", InstanceHandle.new(target))
+        end
+        if sethiddenproperty then
+            sethiddenproperty(root, "PhysicsRepRootPart", target)
+        end
+    end)
+end
+
+local function clearRootReference(root)
+    pcall(function()
+        if sethiddenproperty then
+            sethiddenproperty(root, "PhysicsRepRootRef", nil)
+            sethiddenproperty(root, "PhysicsRepRootPart", nil)
+        end
+    end)
+end
+
+local function isWhitelisted(player)
+    return player ~= nil and whitelist[player.UserId] == true
+end
+
+local function touchParts(a, b)
+    pcall(function()
+        if firetouchinterest then
+            firetouchinterest(a, b, 0)
+            firetouchinterest(a, b, 1)
+        end
+    end)
+end
+
+local function fullyRestoreCharacter(character, savedData)
+    if not character or not savedData then return end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local rootPart = character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or not rootPart then return end
+
+    humanoid.PlatformStand = false
+    for _, track in ipairs(humanoid:GetPlayingAnimationTracks()) do
+        pcall(function() track:Stop(0) end)
+    end
+    rootPart.AssemblyLinearVelocity = Vector3.zero
+    rootPart.AssemblyAngularVelocity = Vector3.zero
+    rootPart.Velocity = Vector3.zero
+    rootPart.RotVelocity = Vector3.zero
+    if savedData.cframe then
+        rootPart.CFrame = savedData.cframe
+    end
+    clearRootReference(rootPart)
+    pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = true
+        end
+    end
+end
+
+local function hasKnife(player)
+    if not player then return false end
+    local character = player.Character
+    local backpack = player:FindFirstChildOfClass("Backpack")
+    if backpack then
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA("Tool") then
+                local n = tool.Name:lower()
+                if n:find("knife") or n == "theknife" then return true end
+            end
+        end
+    end
+    if character then
+        for _, tool in ipairs(character:GetChildren()) do
+            if tool:IsA("Tool") then
+                local n = tool.Name:lower()
+                if n:find("knife") or n == "theknife" then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function hasGun(player)
+    if not player then return false end
+    local character = player.Character
+    local backpack = player:FindFirstChildOfClass("Backpack")
+    if backpack then
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA("Tool") then
+                local n = tool.Name:lower()
+                if n:find("gun") or n:find("revolver") then return true end
+            end
+        end
+    end
+    if character then
+        for _, tool in ipairs(character:GetChildren()) do
+            if tool:IsA("Tool") then
+                local n = tool.Name:lower()
+                if n:find("gun") or n:find("revolver") then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function localHasGun()
+    return hasGun(LocalPlayer)
+end
+
+local function fetchRoleData()
+    local ok, roleData = pcall(function()
+        local remote = ReplicatedStorage:FindFirstChild("GetPlayerData", true)
+        if remote and remote:IsA("RemoteFunction") then
+            return remote:InvokeServer()
+        end
+    end)
+    if ok and type(roleData) == "table" then
+        return roleData
+    end
+    return nil
+end
+
+local function findMurderer()
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and not isWhitelisted(player) and hasKnife(player) then
+            return player
+        end
+    end
+    local roleData = fetchRoleData()
+    if roleData then
+        for playerName, data in pairs(roleData) do
+            if type(data) == "table" and data.Role == "Murderer" and not data.Killed and not data.Dead then
+                local p = Players:FindFirstChild(playerName)
+                if p and p ~= LocalPlayer and not isWhitelisted(p) then
+                    return p
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function findSheriffWithFallback()
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and not isWhitelisted(player) and hasGun(player) then
+            return player
+        end
+    end
+    local roleData = fetchRoleData()
+    if roleData then
+        for playerName, data in pairs(roleData) do
+            if type(data) == "table" and data.Role == "Sheriff" and not data.Killed and not data.Dead then
+                local p = Players:FindFirstChild(playerName)
+                if p and p ~= LocalPlayer and not isWhitelisted(p) then
+                    return p
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function isLocalPlayerRole(roleName)
+    local roleData = fetchRoleData()
+    if roleData and type(roleData[LocalPlayer.Name]) == "table" then
+        return roleData[LocalPlayer.Name].Role == roleName
+    end
+    return false
+end
+
+local function findPlayerByQuery(rawQuery)
+    local query = tostring(rawQuery or ""):lower():gsub("%s+", "")
+    if query == "" then return nil end
+
+    local partialMatch = nil
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local uname = plr.Name:lower()
+            local dname = (plr.DisplayName or ""):lower():gsub("%s+", "")
+            if uname:sub(1, #query) == query or dname:sub(1, #query) == query then
+                return plr
+            end
+            if not partialMatch and (uname:find(query, 1, true) or dname:find(query, 1, true)) then
+                partialMatch = plr
+            end
+        end
+    end
+    return partialMatch
+end
+
+local function resetPlayer(targetPlayer, _overrideDuration, _overrideStuds)
+    if not targetPlayer or not targetPlayer.Parent then return false end
+    if tick() - lastResetAttempt < RESET_COORDINATE_COOLDOWN then return false end
+    if isWhitelisted(targetPlayer) or targetPlayer == LocalPlayer then return false end
+
+    lastResetAttempt = tick()
+
+    local character = LocalPlayer.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local rootPart = humanoid and humanoid.RootPart
+    local tCharacter = targetPlayer.Character
+    if not (character and humanoid and rootPart and tCharacter) then return false end
+
+    local tRootPart = tCharacter:FindFirstChild("HumanoidRootPart")
+    local tHead = tCharacter:FindFirstChild("Head")
+    if not tRootPart then return false end
+
+    activeResetCount += 1
+    local savedData = { cframe = rootPart.CFrame }
+    humanoid.PlatformStand = true
+
+    local mult = math.clamp(tonumber(intensityMultiplier) or 1, 0.25, 4)
+    local downVel = -50000 * mult
+    local angVel = 7500 * mult
+
+    local bv = Instance.new("BodyVelocity")
+    bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    bv.Velocity = Vector3.new(0, downVel, 0)
+    bv.Parent = rootPart
+
+    local bg = Instance.new("BodyGyro")
+    bg.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+    bg.P = 1000000
+    bg.Parent = rootPart
+
+    local previousDestroyHeight = Workspace.FallenPartsDestroyHeight
+    pcall(function()
+        Workspace.FallenPartsDestroyHeight = 0 / 0
+    end)
+
+    local startTime = tick()
+    local resetDuration = FIXED_RESET_DURATION
+    local startStuds = FIXED_VERTICAL_STUDS
+
+    local completed = false
+    local cleaned = false
+    local conn
+
+    local function finishReset()
+        if cleaned then return end
+        cleaned = true
+        if conn then pcall(function() conn:Disconnect() end) conn = nil end
+        pcall(function() Workspace.FallenPartsDestroyHeight = previousDestroyHeight end)
+        if bv and bv.Parent then pcall(function() bv:Destroy() end) end
+        if bg and bg.Parent then pcall(function() bg:Destroy() end) end
+        clearRootReference(rootPart)
+        fullyRestoreCharacter(character, savedData)
+        activeResetCount = math.max(0, activeResetCount - 1)
+        completed = true
+    end
+
+    conn = RunService.Heartbeat:Connect(function()
+        if tick() - startTime > resetDuration or not targetPlayer.Character or not tRootPart.Parent or not character.Parent then
+            finishReset()
+            return
+        end
+
+        if tRootPart and tRootPart.Parent and rootPart and rootPart.Parent then
+            local basePos = tHead and tHead.Position or tRootPart.Position
+            local targetPos = basePos + Vector3.new(0, startStuds, 0)
+            rootPart.CFrame = CFrame.new(targetPos) * CFrame.Angles(math.pi / 2, 0, 0)
+            rootPart.AssemblyLinearVelocity = Vector3.new(0, downVel, 0)
+            rootPart.AssemblyAngularVelocity = Vector3.new(angVel, angVel, angVel)
+
+            for _ = 1, 5 do
+                touchParts(rootPart, tRootPart)
+                if tHead then touchParts(rootPart, tHead) end
+            end
+            setRootReference(rootPart, tRootPart)
+        end
+    end)
+
+    while not completed and targetPlayer.Parent do
+        task.wait(0.05)
+    end
+
+    if not completed then
+        finishReset()
+    end
+
+    return true
+end
+
+local function isPlayerSelected(player)
+    for _, selected in ipairs(selectedPlayers) do
+        if selected.UserId == player.UserId then
+            return true
+        end
+    end
+    return false
+end
+
+RootMaid:GiveTask(function()
+    pcall(function()
+        local char = LocalPlayer.Character
+        local rp = char and char:FindFirstChild("HumanoidRootPart")
+        if rp then clearRootReference(rp) end
+        Workspace.FallenPartsDestroyHeight = -500
+    end)
+end)
+
+-- ==========================================
+-- UI Helpers & Hold-and-Drag Dock System
+-- ==========================================
+local function addCorner(parent, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius)
+    c.Parent = parent
+    return c
+end
+
+local function addStroke(parent, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color or UI.Line
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = parent
+    return s
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ResetPlayerV2_Hub"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999995
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = getGuiParent()
+RootMaid:GiveTask(screenGui)
+
+local dockCallbacks = {}
+local soundNodes = {}
+local activeDragOwner = nil
+
+local function updateAllSounds()
+    local vol = muteButtonSounds and 0 or 0.45
+    for _, snd in ipairs(soundNodes) do
+        if snd and snd.Parent then
+            pcall(function() snd.Volume = vol end)
+        end
+    end
+end
+
+local function attachClickSound(gui)
+    local snd = Instance.new("Sound")
+    snd.Name = "ClickSFX"
+    snd.SoundId = "rbxassetid://3868133279"
+    snd.Volume = muteButtonSounds and 0 or 0.45
+    snd.Parent = gui
+    table.insert(soundNodes, snd)
+    return snd
+end
+
+local PULL_DISTANCE = 28
+local PULL_HOLD_TIME = 0.22
+
+local function enableHoldAndUndock(btn, homeParent, homeSize, undockedSize, onClickFn, saveKey)
+    local holding = false
+    local pulledOut = false
+    local dragged = false
+    local pressClock = 0
+    local pressPos = Vector2.zero
+    local startPos = UDim2.new()
+    local snd = attachClickSound(btn)
+
+    local function dockBack()
+        if pulledOut then
+            pulledOut = false
+            dragged = false
+            btn.Parent = homeParent
+            btn.Size = homeSize
+        end
+    end
+    table.insert(dockCallbacks, dockBack)
+
+    if saveKey and savedPositions[saveKey] then
+        local sp = savedPositions[saveKey]
+        pulledOut = true
+        btn.Parent = screenGui
+        btn.Size = undockedSize
+        btn.Position = UDim2.new(sp.xs or 0.1, sp.xo or 0, sp.ys or 0.8, sp.yo or 0)
+    end
+
+    RootMaid:GiveTask(btn.InputBegan:Connect(function(input)
+        if activeDragOwner ~= nil then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            activeDragOwner = btn
+            holding = true
+            dragged = false
+            pressClock = os.clock()
+            pressPos = Vector2.new(input.Position.X, input.Position.Y)
+            startPos = btn.Position
+            pcall(function() snd:Play() end)
+        end
+    end))
+
+    RootMaid:GiveTask(UserInputService.InputChanged:Connect(function(input)
+        if activeDragOwner ~= btn or not holding then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+            return
+        end
+        if buttonsLocked then return end
+
+        local nowPos = Vector2.new(input.Position.X, input.Position.Y)
+        local delta = nowPos - pressPos
+        local heldLongEnough = (os.clock() - pressClock) >= PULL_HOLD_TIME
+
+        if not dragged and heldLongEnough and delta.Magnitude >= PULL_DISTANCE then
+            dragged = true
+            if not pulledOut then
+                pulledOut = true
+                local abs = btn.AbsolutePosition
+                btn.Parent = screenGui
+                btn.Size = undockedSize
+                btn.Position = UDim2.new(0, abs.X, 0, abs.Y)
+                startPos = btn.Position
+            end
+        end
+
+        if dragged and pulledOut then
+            local nextPos = UDim2.new(
+                startPos.X.Scale,
+                startPos.X.Offset + delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset + delta.Y
+            )
+            btn.Position = nextPos
+            if saveKey then
+                savedPositions[saveKey] = {
+                    xs = nextPos.X.Scale,
+                    xo = nextPos.X.Offset,
+                    ys = nextPos.Y.Scale,
+                    yo = nextPos.Y.Offset
+                }
+            end
+        end
+    end))
+
+    RootMaid:GiveTask(UserInputService.InputEnded:Connect(function(input)
+        if activeDragOwner ~= btn or not holding then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            holding = false
+            activeDragOwner = nil
+            if dragged and saveKey then
+                saveLayoutData(layoutCache)
+            elseif not dragged and onClickFn then
+                task.spawn(function()
+                    local ok, err = pcall(onClickFn)
+                    if not ok then warn("[ResetPlayerV2] " .. tostring(err)) end
+                end)
+            end
+        end
+    end))
+end
+
+-- ==========================================
+-- Compact Reopen "+" Pill (Speed Boost V1 Style)
+-- ==========================================
+local plusBtn = Instance.new("TextButton")
+plusBtn.Name = "PlusReopenButton"
+plusBtn.Size = UDim2.new(0, 38, 0, 38)
+plusBtn.Position = UDim2.new(0, 84, 0.25, 0)
+plusBtn.BackgroundColor3 = UI.Card
+plusBtn.BorderSizePixel = 0
+plusBtn.Text = "+"
+plusBtn.TextColor3 = UI.Green
+plusBtn.TextSize = 22
+plusBtn.Font = Enum.Font.GothamBold
+plusBtn.AutoButtonColor = false
+plusBtn.Visible = false
+plusBtn.ZIndex = 30
+plusBtn.Parent = screenGui
+addCorner(plusBtn, 10)
+addStroke(plusBtn, UI.Green, 1.5, 0.1)
+
+do
+    local holdingPlus = false
+    local movedPlus = false
+    local plusClock = 0
+    local plusOrigin = Vector2.zero
+    local plusStartPos = UDim2.new()
+
+    plusBtn.InputBegan:Connect(function(input)
+        if activeDragOwner ~= nil then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            activeDragOwner = plusBtn
+            holdingPlus = true
+            movedPlus = false
+            plusClock = os.clock()
+            plusOrigin = Vector2.new(input.Position.X, input.Position.Y)
+            plusStartPos = plusBtn.Position
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if activeDragOwner ~= plusBtn or not holdingPlus then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+            return
+        end
+        local delta = Vector2.new(input.Position.X, input.Position.Y) - plusOrigin
+        if not movedPlus and (os.clock() - plusClock) >= PULL_HOLD_TIME and delta.Magnitude >= PULL_DISTANCE then
+            movedPlus = true
+        end
+        if movedPlus then
+            plusBtn.Position = UDim2.new(
+                plusStartPos.X.Scale,
+                plusStartPos.X.Offset + delta.X,
+                plusStartPos.Y.Scale,
+                plusStartPos.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if activeDragOwner ~= plusBtn or not holdingPlus then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            holdingPlus = false
+            activeDragOwner = nil
+            if not movedPlus then
+                plusBtn.Visible = false
+                main.Position = plusBtn.Position
+                main.Visible = true
+            end
+        end
+    end)
+end
+
+-- ==========================================
+-- Main Hub Window
+-- ==========================================
+main = Instance.new("Frame")
+main.Name = "MainHub"
+main.Size = UDim2.new(0, 380, 0, 376)
+main.Position = UDim2.new(0, 84, 0.25, 0)
+main.BackgroundColor3 = UI.Shell
+main.BorderSizePixel = 0
+main.Active = true
+main.ClipsDescendants = true
+main.Parent = screenGui
+addCorner(main, 12)
+addStroke(main, UI.Line, 1.2, 0)
+
+-- Top Header Bar
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, -16, 0, 34)
+topBar.Position = UDim2.new(0, 8, 0, 8)
+topBar.BackgroundColor3 = UI.Card
+topBar.BorderSizePixel = 0
+topBar.Parent = main
+addCorner(topBar, 8)
+addStroke(topBar, UI.Line, 1, 0)
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -100, 1, 0)
+titleLabel.Position = UDim2.new(0, 10, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "RESET PLAYER V2 • E+CLICK | 0 STOP"
+titleLabel.TextColor3 = UI.Text
+titleLabel.TextSize = 11.5
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.Parent = topBar
+
+local dockAllTopBtn = Instance.new("TextButton")
+dockAllTopBtn.Name = "DockAllTopBtn"
+dockAllTopBtn.Size = UDim2.new(0, 26, 0, 22)
+dockAllTopBtn.Position = UDim2.new(1, -60, 0.5, -11)
+dockAllTopBtn.BackgroundColor3 = UI.Input
+dockAllTopBtn.BorderSizePixel = 0
+dockAllTopBtn.Text = "×"
+dockAllTopBtn.TextColor3 = UI.Recall
+dockAllTopBtn.TextSize = 16
+dockAllTopBtn.Font = Enum.Font.GothamBold
+dockAllTopBtn.AutoButtonColor = false
+dockAllTopBtn.Parent = topBar
+addCorner(dockAllTopBtn, 6)
+addStroke(dockAllTopBtn, UI.Recall, 1, 0.15)
+
+local hideBtn = Instance.new("TextButton")
+hideBtn.Name = "HideBtn"
+hideBtn.Size = UDim2.new(0, 26, 0, 22)
+hideBtn.Position = UDim2.new(1, -30, 0.5, -11)
+hideBtn.BackgroundColor3 = UI.Input
+hideBtn.BorderSizePixel = 0
+hideBtn.Text = "—"
+hideBtn.TextColor3 = UI.Text
+hideBtn.TextSize = 14
+hideBtn.Font = Enum.Font.GothamBold
+hideBtn.AutoButtonColor = false
+hideBtn.Parent = topBar
+addCorner(hideBtn, 6)
+local hideStroke = addStroke(hideBtn, UI.Close, 1, 0.15)
+
+hideBtn.MouseEnter:Connect(function()
+    hideBtn.BackgroundColor3 = UI.Close
+    hideStroke.Transparency = 0
+end)
+hideBtn.MouseLeave:Connect(function()
+    hideBtn.BackgroundColor3 = UI.Input
+    hideStroke.Transparency = 0.15
+end)
+
+hideBtn.Activated:Connect(function()
+    main.Visible = false
+    plusBtn.Position = main.Position
+    plusBtn.Visible = true
+end)
+
+local function recallAllDocked()
+    savedPositions = {}
+    layoutCache.positions = savedPositions
+    saveLayoutData(layoutCache)
+    for _, fn in ipairs(dockCallbacks) do
+        fn()
+    end
+    Notify("Reset Player", "Docked floating buttons back to hub", 2)
+end
+
+dockAllTopBtn.Activated:Connect(recallAllDocked)
+
+-- Dragging via Top Bar
+do
+    local dragging = false
+    local dragOrigin = Vector2.zero
+    local frameOrigin = UDim2.new()
+
+    topBar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragOrigin = Vector2.new(input.Position.X, input.Position.Y)
+            frameOrigin = main.Position
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local delta = Vector2.new(input.Position.X, input.Position.Y) - dragOrigin
+            main.Position = UDim2.new(
+                frameOrigin.X.Scale,
+                frameOrigin.X.Offset + delta.X,
+                frameOrigin.Y.Scale,
+                frameOrigin.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+-- Target Input Row (Inspired by Speed Boost V1)
+local targetRow = Instance.new("Frame")
+targetRow.Name = "TargetRow"
+targetRow.Size = UDim2.new(1, -16, 0, 34)
+targetRow.Position = UDim2.new(0, 8, 0, 48)
+targetRow.BackgroundTransparency = 1
+targetRow.Parent = main
+
+local targetBox = Instance.new("TextBox")
+targetBox.Name = "TargetBox"
+targetBox.Size = UDim2.new(1, -82, 1, 0)
+targetBox.Position = UDim2.new(0, 0, 0, 0)
+targetBox.BackgroundColor3 = UI.Input
+targetBox.BorderSizePixel = 0
+targetBox.PlaceholderText = "Partial name or display name (E + Click)"
+targetBox.PlaceholderColor3 = UI.Muted
+targetBox.Text = ""
+targetBox.TextColor3 = UI.Text
+targetBox.TextSize = 12
+targetBox.ClearTextOnFocus = false
+targetBox.Font = Enum.Font.GothamMedium
+targetBox.Parent = targetRow
+addCorner(targetBox, 8)
+local targetStroke = addStroke(targetBox, UI.Line, 1.1, 0)
+
+targetBox.Focused:Connect(function()
+    targetStroke.Color = UI.Green
+end)
+targetBox.FocusLost:Connect(function()
+    targetStroke.Color = UI.Line
+    local matched = findPlayerByQuery(targetBox.Text)
+    if matched then
+        primaryTarget = matched
+    end
+end)
+
+local resolveTargetBtn = Instance.new("TextButton")
+resolveTargetBtn.Name = "ResolveTargetBtn"
+resolveTargetBtn.Size = UDim2.new(0, 74, 1, 0)
+resolveTargetBtn.Position = UDim2.new(1, -74, 0, 0)
+resolveTargetBtn.BackgroundColor3 = UI.Card
+resolveTargetBtn.BorderSizePixel = 0
+resolveTargetBtn.Text = "Lock Target"
+resolveTargetBtn.TextColor3 = UI.Accent
+resolveTargetBtn.TextSize = 11
+resolveTargetBtn.Font = Enum.Font.GothamBold
+resolveTargetBtn.AutoButtonColor = false
+resolveTargetBtn.Parent = targetRow
+addCorner(resolveTargetBtn, 8)
+addStroke(resolveTargetBtn, UI.Accent, 1.1, 0.35)
+
+resolveTargetBtn.Activated:Connect(function()
+    local matched = findPlayerByQuery(targetBox.Text)
+    if matched then
+        primaryTarget = matched
+        targetBox.Text = matched.Name
+        Notify("Target Locked", matched.DisplayName .. " (@" .. matched.Name .. ")", 2)
+    else
+        targetBox.PlaceholderText = "No player matched!"
+        task.delay(1.4, function()
+            if targetBox.PlaceholderText == "No player matched!" then
+                targetBox.PlaceholderText = "Partial name or display name (E + Click)"
+            end
+        end)
+    end
+end)
+
+-- Mode / Tab Strip
+local tabStrip = Instance.new("Frame")
+tabStrip.Name = "TabStrip"
+tabStrip.Size = UDim2.new(1, -16, 0, 28)
+tabStrip.Position = UDim2.new(0, 8, 0, 88)
+tabStrip.BackgroundColor3 = UI.Card
+tabStrip.BorderSizePixel = 0
+tabStrip.Parent = main
+addCorner(tabStrip, 8)
+addStroke(tabStrip, UI.Line, 1, 0)
+
+local tabLayout = Instance.new("UIListLayout", tabStrip)
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+tabLayout.Padding = UDim.new(0, 4)
+
+local tabPad = Instance.new("UIPadding", tabStrip)
+tabPad.PaddingLeft = UDim.new(0, 4)
+tabPad.PaddingRight = UDim.new(0, 4)
+tabPad.PaddingTop = UDim.new(0, 3)
+tabPad.PaddingBottom = UDim.new(0, 3)
+
+local pages = {}
+local tabButtons = {}
+
+local function createPage(name)
+    local sf = Instance.new("ScrollingFrame")
+    sf.Name = name .. "Page"
+    sf.Size = UDim2.new(1, -16, 1, -124)
+    sf.Position = UDim2.new(0, 8, 0, 120)
+    sf.BackgroundTransparency = 1
+    sf.BorderSizePixel = 0
+    sf.ScrollBarThickness = 4
+    sf.ScrollBarImageColor3 = UI.Line
+    sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+    sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    sf.Visible = false
+    sf.Parent = main
+
+    local layout = Instance.new("UIListLayout", sf)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Padding = UDim.new(0, 6)
+
+    local pad = Instance.new("UIPadding", sf)
+    pad.PaddingBottom = UDim.new(0, 8)
+    pad.PaddingRight = UDim.new(0, 4)
+
+    pages[name] = sf
+    return sf
+end
+
+local function selectTab(name)
+    for k, page in pairs(pages) do
+        page.Visible = (k == name)
+    end
+    for k, btn in pairs(tabButtons) do
+        local active = (k == name)
+        btn.BackgroundColor3 = active and UI.Green or UI.Input
+        btn.TextColor3 = active and UI.GreenDark or UI.Muted
+    end
+end
+
+local tabList = { "Reset", "Auto", "Players", "Config" }
+for _, tName in ipairs(tabList) do
+    createPage(tName)
+    local tb = Instance.new("TextButton")
+    tb.Size = UDim2.new(0.25, -4, 1, 0)
+    tb.BackgroundColor3 = UI.Input
+    tb.BorderSizePixel = 0
+    tb.Text = tName
+    tb.TextColor3 = UI.Muted
+    tb.TextSize = 11
+    tb.Font = Enum.Font.GothamBold
+    tb.AutoButtonColor = false
+    tb.Parent = tabStrip
+    addCorner(tb, 6)
+    tabButtons[tName] = tb
+    tb.Activated:Connect(function()
+        selectTab(tName)
+    end)
+end
+
+-- ==========================================
+-- Reusable Control Builders
+-- ==========================================
+local orderSeq = 0
+local function nextOrder()
+    orderSeq += 1
+    return orderSeq
+end
+
+local function addHintRow(parent, text, accentColor)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 18)
+    lbl.LayoutOrder = nextOrder()
+    lbl.BackgroundTransparency = 1
+    lbl.Text = text
+    lbl.TextColor3 = accentColor or UI.Muted
+    lbl.TextSize = 10.5
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = parent
+    return lbl
+end
+
+local function addActionRow(parent, labelText, accentColor, onClick)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, 32)
+    btn.LayoutOrder = nextOrder()
+    btn.BackgroundColor3 = UI.Card
+    btn.BorderSizePixel = 0
+    btn.Text = "  " .. labelText
+    btn.TextColor3 = accentColor or UI.Text
+    btn.TextSize = 12
+    btn.Font = Enum.Font.GothamBold
+    btn.TextXAlignment = Enum.TextXAlignment.Left
+    btn.AutoButtonColor = false
+    btn.Parent = parent
+    addCorner(btn, 8)
+    local st = addStroke(btn, accentColor or UI.Line, 1, accentColor and 0.45 or 0)
+
+    btn.MouseEnter:Connect(function()
+        btn.BackgroundColor3 = UI.CardAlt
+        st.Transparency = 0
+    end)
+    btn.MouseLeave:Connect(function()
+        btn.BackgroundColor3 = UI.Card
+        st.Transparency = accentColor and 0.45 or 0
+    end)
+    btn.Activated:Connect(function()
+        task.spawn(function()
+            local ok, err = pcall(onClick)
+            if not ok then warn("[ResetPlayerV2 Action] " .. tostring(err)) end
+        end)
+    end)
+    return btn
+end
+
+local function addToggleRow(parent, labelText, defaultVal, accentColor, onToggle)
+    local state = defaultVal == true
+    local activeCol = accentColor or UI.Green
+
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 34)
+    row.LayoutOrder = nextOrder()
+    row.BackgroundColor3 = UI.Card
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    addCorner(row, 8)
+    addStroke(row, UI.Line, 1, 0)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, -62, 1, 0)
+    lbl.Position = UDim2.new(0, 10, 0, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = UI.Text
+    lbl.TextSize = 11.5
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local pill = Instance.new("Frame")
+    pill.Size = UDim2.new(0, 38, 0, 18)
+    pill.Position = UDim2.new(1, -48, 0.5, -9)
+    pill.BackgroundColor3 = state and activeCol or UI.Input
+    pill.BorderSizePixel = 0
+    pill.Parent = row
+    addCorner(pill, 9)
+    addStroke(pill, UI.Line, 1, 0.2)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 12, 0, 12)
+    knob.Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6)
+    knob.BackgroundColor3 = state and UI.GreenDark or UI.Text
+    knob.BorderSizePixel = 0
+    knob.Parent = pill
+    addCorner(knob, 6)
+
+    local hit = Instance.new("TextButton")
+    hit.Size = UDim2.new(1, 0, 1, 0)
+    hit.BackgroundTransparency = 1
+    hit.Text = ""
+    hit.AutoButtonColor = false
+    hit.Parent = row
+
+    local function setVal(nextState)
+        state = nextState == true
+        TweenService:Create(pill, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundColor3 = state and activeCol or UI.Input
+        }):Play()
+        TweenService:Create(knob, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Position = state and UDim2.new(1, -15, 0.5, -6) or UDim2.new(0, 3, 0.5, -6),
+            BackgroundColor3 = state and UI.GreenDark or UI.Text
+        }):Play()
+        if onToggle then
+            task.spawn(function()
+                local ok, err = pcall(onToggle, state)
+                if not ok then warn("[ResetPlayerV2 Toggle] " .. tostring(err)) end
+            end)
+        end
+    end
+
+    hit.Activated:Connect(function()
+        setVal(not state)
+    end)
+
+    return {
+        setState = setVal,
+        getState = function() return state end
+    }
+end
+
+local function addSliderRow(parent, labelText, minVal, maxVal, defaultVal, decimals, accentColor, onChange)
+    local scale = (decimals and decimals > 0) and (10 ^ decimals) or 1
+    local function roundNum(v)
+        local clamped = math.clamp(v, minVal, maxVal)
+        return math.floor(clamped * scale + 0.5) / scale
+    end
+
+    local current = roundNum(defaultVal)
+    local activeCol = accentColor or UI.Accent
+
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, 44)
+    row.LayoutOrder = nextOrder()
+    row.BackgroundColor3 = UI.Card
+    row.BorderSizePixel = 0
+    row.Parent = parent
+    addCorner(row, 8)
+    addStroke(row, UI.Line, 1, 0)
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0.72, -10, 0, 18)
+    lbl.Position = UDim2.new(0, 10, 0, 4)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = UI.Text
+    lbl.TextSize = 11
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local valLbl = Instance.new("TextLabel")
+    valLbl.Size = UDim2.new(0.28, -10, 0, 18)
+    valLbl.Position = UDim2.new(0.72, 0, 0, 4)
+    valLbl.BackgroundTransparency = 1
+    valLbl.Text = tostring(current)
+    valLbl.TextColor3 = activeCol
+    valLbl.TextSize = 11
+    valLbl.Font = Enum.Font.GothamBold
+    valLbl.TextXAlignment = Enum.TextXAlignment.Right
+    valLbl.Parent = row
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, -20, 0, 6)
+    track.Position = UDim2.new(0, 10, 0, 28)
+    track.BackgroundColor3 = UI.Input
+    track.BorderSizePixel = 0
+    track.Parent = row
+    addCorner(track, 3)
+
+    local span = math.max(0.0001, maxVal - minVal)
+    local initRatio = math.clamp((current - minVal) / span, 0, 1)
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(initRatio, 0, 1, 0)
+    fill.BackgroundColor3 = activeCol
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    addCorner(fill, 3)
+
+    local knob = Instance.new("Frame")
+    knob.Size = UDim2.new(0, 12, 0, 12)
+    knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.Position = UDim2.new(initRatio, 0, 0.5, 0)
+    knob.BackgroundColor3 = UI.Text
+    knob.BorderSizePixel = 0
+    knob.Parent = track
+    addCorner(knob, 6)
+
+    local sliding = false
+
+    local function applyPosX(absXPos)
+        local left = track.AbsolutePosition.X
+        local width = track.AbsoluteSize.X
+        if width <= 0 then return end
+        local ratio = math.clamp((absXPos - left) / width, 0, 1)
+        local nextVal = roundNum(minVal + ratio * span)
+        local norm = (nextVal - minVal) / span
+        current = nextVal
+        valLbl.Text = tostring(current)
+        fill.Size = UDim2.new(norm, 0, 1, 0)
+        knob.Position = UDim2.new(norm, 0, 0.5, 0)
+        if onChange then
+            onChange(current)
+        end
+    end
+
+    RootMaid:GiveTask(track.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            sliding = true
+            applyPosX(input.Position.X)
+        end
+    end))
+
+    RootMaid:GiveTask(UserInputService.InputChanged:Connect(function(input)
+        if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            applyPosX(input.Position.X)
+        end
+    end))
+
+    RootMaid:GiveTask(UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            sliding = false
+        end
+    end))
+end
+
+-- ==========================================
+-- Tab 1: Reset (Grid + Hold-and-Drag Dock)
+-- ==========================================
+local resetPage = pages["Reset"]
+addHintRow(resetPage, "Hold & drag grid buttons to float anywhere • Use × top-right to dock", UI.Muted)
+
+local quickGrid = Instance.new("Frame")
+quickGrid.Name = "QuickResetGrid"
+quickGrid.Size = UDim2.new(1, 0, 0, 74)
+quickGrid.LayoutOrder = nextOrder()
+quickGrid.BackgroundTransparency = 1
+quickGrid.Parent = resetPage
+
+local quickLayout = Instance.new("UIGridLayout", quickGrid)
+quickLayout.CellSize = UDim2.new(0.5, -4, 0, 34)
+quickLayout.CellPadding = UDim2.new(0, 8, 0, 6)
+quickLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local function getResolvedPrimaryTarget()
+    if primaryTarget and primaryTarget.Parent then
+        return primaryTarget
+    end
+    local fromBox = findPlayerByQuery(targetBox.Text)
+    if fromBox then
+        primaryTarget = fromBox
+        return fromBox
+    end
+    return nil
+end
+
+local quickSpecs = {
+    {
+        id = "dock_rs",
+        text = "Reset Sheriff",
+        short = "RS",
+        color = UI.Sky,
+        order = 1,
+        fn = function()
+            local target = findSheriffWithFallback()
+            if target then
+                resetPlayer(target)
+            elseif isLocalPlayerRole("Sheriff") or localHasGun() then
+                Notify("Info", "You Are Sheriff", 3)
+            else
+                Notify("Error", "No Sheriff Detected", 3)
+            end
+        end
+    },
+    {
+        id = "dock_rm",
+        text = "Reset Murderer",
+        short = "RM",
+        color = UI.Orange,
+        order = 2,
+        fn = function()
+            local target = findMurderer()
+            if target then
+                resetPlayer(target)
+            elseif isLocalPlayerRole("Murderer") then
+                Notify("Info", "You Are Murderer", 3)
+            else
+                Notify("Error", "No Murderer Detected", 3)
+            end
+        end
+    },
+    {
+        id = "dock_rp",
+        text = "Reset Target",
+        short = "RP",
+        color = UI.Purple,
+        order = 3,
+        fn = function()
+            local target = getResolvedPrimaryTarget()
+            if target then
+                resetPlayer(target)
+            else
+                Notify("Target", "Enter a player name or E + Click", 2.5)
+            end
+        end
+    },
+    {
+        id = "dock_ra",
+        text = "Reset All",
+        short = "ALL",
+        color = UI.Pink,
+        order = 4,
+        fn = function()
+            if isGlobalResetting then return end
+            isGlobalResetting = true
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and not isWhitelisted(p) then
+                    resetPlayer(p)
+                    task.wait(0.1)
+                end
+            end
+            isGlobalResetting = false
+        end
+    }
+}
+
+for _, spec in ipairs(quickSpecs) do
+    local b = Instance.new("TextButton")
+    b.Name = spec.id
+    b.LayoutOrder = spec.order
+    b.Size = UDim2.new(0, 160, 0, 34)
+    b.BackgroundColor3 = UI.Card
+    b.BorderSizePixel = 0
+    b.Text = spec.text
+    b.TextColor3 = spec.color
+    b.TextSize = 12
+    b.Font = Enum.Font.GothamBold
+    b.AutoButtonColor = false
+    b.ZIndex = 8
+    b.Parent = quickGrid
+    addCorner(b, 8)
+    local st = addStroke(b, spec.color, 1.1, 0.35)
+
+    b.MouseEnter:Connect(function()
+        b.BackgroundColor3 = UI.CardAlt
+        st.Transparency = 0
+    end)
+    b.MouseLeave:Connect(function()
+        b.BackgroundColor3 = UI.Card
+        st.Transparency = 0.35
+    end)
+
+    enableHoldAndUndock(
+        b,
+        quickGrid,
+        UDim2.new(0.5, -4, 0, 34),
+        UDim2.new(0, 118, 0, 34),
+        spec.fn,
+        spec.id
+    )
+end
+
+addHintRow(resetPage, "Reset Duration: Fixed at 1s", UI.Accent)
+
+addHintRow(resetPage, "Vertical Offset Studs: Fixed at -1.3", UI.Sky)
+
+addSliderRow(resetPage, "Force / Spin Multiplier", 0.25, 3.0, 1.0, 2, UI.Orange, function(v)
+    intensityMultiplier = v
+end)
+
+-- ==========================================
+-- Tab 2: Auto & Modes
+-- ==========================================
+local autoPage = pages["Auto"]
+local loops = {
+    autoSheriff = nil,
+    autoMurderer = nil,
+    loopSelected = nil,
+    loopAll = nil,
+    clickReset = nil,
+    toolReset = nil,
+    resetAura = nil,
+}
+
+local function stopLoopKey(key)
+    if loops[key] then
+        loops[key]:Destroy()
+        loops[key] = nil
+    end
+end
+
+local function createRoleWatcher(label, key, findFn, col)
+    addToggleRow(autoPage, label, false, col, function(enabled)
+        stopLoopKey(key)
+        if not enabled then return end
+
+        local m = Maid.new()
+        loops[key] = m
+        local handled = {}
+        local conns = {}
+
+        m:GiveTask(function()
+            for _, c in pairs(conns) do
+                if typeof(c) == "RBXScriptConnection" then pcall(function() c:Disconnect() end) end
+            end
+        end)
+
+        local function trackPlayer(plr)
+            if conns[plr.UserId] then return end
+            local function hookChar(ch)
+                local hum = ch:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    conns[plr.UserId] = hum.Died:Connect(function()
+                        handled[plr.UserId] = nil
+                        if conns[plr.UserId] then
+                            conns[plr.UserId]:Disconnect()
+                            conns[plr.UserId] = nil
+                        end
+                    end)
+                end
+            end
+            if plr.Character then hookChar(plr.Character) end
+            conns[plr.UserId .. "_c"] = plr.CharacterAdded:Connect(hookChar)
+            m:GiveTask(conns[plr.UserId .. "_c"])
+        end
+
+        local co = task.spawn(function()
+            while true do
+                task.wait(1)
+                local target = findFn()
+                if target and not handled[target.UserId] then
+                    resetPlayer(target)
+                    handled[target.UserId] = true
+                    trackPlayer(target)
+                    task.wait(3)
+                end
+            end
+        end)
+        m:GiveTask(co)
+    end)
+end
+
+createRoleWatcher("Auto Reset Sheriff", "autoSheriff", findSheriffWithFallback, UI.Sky)
+createRoleWatcher("Auto Reset Murderer", "autoMurderer", findMurderer, UI.Orange)
+
+addToggleRow(autoPage, "Loop Reset Target & Pool", false, UI.Purple, function(enabled)
+    stopLoopKey("loopSelected")
+    if not enabled then return end
+
+    local m = Maid.new()
+    loops.loopSelected = m
+    local co = task.spawn(function()
+        while true do
+            local mainPlr = getResolvedPrimaryTarget()
+            if mainPlr and mainPlr.Parent and not isWhitelisted(mainPlr) then
+                resetPlayer(mainPlr)
+                task.wait(loopResetDelay)
+            end
+            for _, plr in ipairs(selectedPlayers) do
+                if plr and plr.Parent and not isWhitelisted(plr) then
+                    resetPlayer(plr)
+                    task.wait(0.2)
+                end
+            end
+            task.wait(loopResetDelay)
+        end
+    end)
+    m:GiveTask(co)
+end)
+
+addToggleRow(autoPage, "Loop Reset All", false, UI.Pink, function(enabled)
+    stopLoopKey("loopAll")
+    if not enabled then return end
+
+    local m = Maid.new()
+    loops.loopAll = m
+    local co = task.spawn(function()
+        while true do
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and not isWhitelisted(plr) then
+                    resetPlayer(plr)
+                    task.wait(0.2)
+                end
+            end
+            task.wait(loopResetDelay)
+        end
+    end)
+    m:GiveTask(co)
+end)
+
+addToggleRow(autoPage, "Click Reset (Tap / Click Character)", false, UI.Accent, function(enabled)
+    stopLoopKey("clickReset")
+    if not enabled then return end
+
+    local m = Maid.new()
+    loops.clickReset = m
+    local function onTap(_, processed)
+        if processed then return end
+        local mouseObj = LocalPlayer:GetMouse()
+        local hitPart = mouseObj and mouseObj.Target
+        if hitPart then
+            local charModel = hitPart:FindFirstAncestorWhichIsA("Model")
+            local plr = charModel and Players:GetPlayerFromCharacter(charModel)
+            if plr and plr ~= LocalPlayer and not isWhitelisted(plr) then
+                task.spawn(function() resetPlayer(plr) end)
+            end
+        end
+    end
+    if UserInputService.TouchEnabled then
+        m:GiveTask(UserInputService.TouchTap:Connect(onTap))
+    end
+    m:GiveTask(UserInputService.InputBegan:Connect(function(input, processed)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            onTap(input, processed)
+        end
+    end))
+end)
+
+addToggleRow(autoPage, "Tool Reset (Equip 'Reset' Tool)", false, UI.Green, function(enabled)
+    stopLoopKey("toolReset")
+    if not enabled then return end
+
+    local m = Maid.new()
+    loops.toolReset = m
+    local function grantTool()
+        local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if not bp then return end
+        local tool = Instance.new("Tool")
+        tool.Name = "Reset"
+        tool.RequiresHandle = false
+        tool.Parent = bp
+        m:GiveTask(tool)
+        m:GiveTask(tool.Activated:Connect(function()
+            local mouseObj = LocalPlayer:GetMouse()
+            local hitPart = mouseObj and mouseObj.Target
+            if hitPart then
+                local charModel = hitPart:FindFirstAncestorWhichIsA("Model")
+                local plr = charModel and Players:GetPlayerFromCharacter(charModel)
+                if plr and plr ~= LocalPlayer and not isWhitelisted(plr) then
+                    task.spawn(function() resetPlayer(plr) end)
+                end
+            end
+        end))
+    end
+    grantTool()
+    m:GiveTask(LocalPlayer.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        grantTool()
+    end))
+end)
+
+addToggleRow(autoPage, "Reset Aura", false, UI.Recall, function(enabled)
+    stopLoopKey("resetAura")
+    if not enabled then return end
+
+    local m = Maid.new()
+    loops.resetAura = m
+    local co = task.spawn(function()
+        while true do
+            task.wait(0.5)
+            local char = LocalPlayer.Character
+            local rp = char and char:FindFirstChild("HumanoidRootPart")
+            if rp then
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= LocalPlayer and not isWhitelisted(plr) then
+                        local tChar = plr.Character
+                        local tRoot = tChar and tChar:FindFirstChild("HumanoidRootPart")
+                        if tRoot and (rp.Position - tRoot.Position).Magnitude <= resetAuraDist then
+                            task.spawn(function() resetPlayer(plr) end)
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    m:GiveTask(co)
+end)
+
+addSliderRow(autoPage, "Reset Aura Studs", 5, 50, 15, 0, UI.Recall, function(v)
+    resetAuraDist = v
+end)
+
+addSliderRow(autoPage, "Loop Delay (sec)", 0, 10, 1, 1, UI.Green, function(v)
+    loopResetDelay = v
+end)
+
+-- ==========================================
+-- Tab 3: Players & Whitelist
+-- ==========================================
+local playersPage = pages["Players"]
+local statusSummary = addHintRow(playersPage, "Target: None | Pool: 0 | Whitelisted: 0", UI.Accent)
+
+local function updateSummaryText()
+    local wlTotal = 0
+    for _ in pairs(whitelist) do wlTotal += 1 end
+    local tName = (primaryTarget and primaryTarget.Parent) and primaryTarget.Name or "None"
+    statusSummary.Text = string.format("Target: %s | Pool: %d | Whitelisted: %d", tName, #selectedPlayers, wlTotal)
+end
+
+addActionRow(playersPage, "Clear Loop Pool", UI.Sky, function()
+    selectedPlayers = {}
+    updateSummaryText()
+    Notify("Players", "Cleared loop pool", 2)
+end)
+
+addActionRow(playersPage, "Clear Whitelist", UI.Green, function()
+    whitelist = {}
+    updateSummaryText()
+    Notify("Whitelist", "Cleared whitelist", 2)
+end)
+
+local playerScrollFrame = Instance.new("ScrollingFrame")
+playerScrollFrame.Name = "PlayerRoster"
+playerScrollFrame.Size = UDim2.new(1, 0, 0, 156)
+playerScrollFrame.LayoutOrder = nextOrder()
+playerScrollFrame.BackgroundColor3 = UI.Card
+playerScrollFrame.BorderSizePixel = 0
+playerScrollFrame.ScrollBarThickness = 3
+playerScrollFrame.ScrollBarImageColor3 = UI.Line
+playerScrollFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+playerScrollFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+playerScrollFrame.Parent = playersPage
+addCorner(playerScrollFrame, 8)
+addStroke(playerScrollFrame, UI.Line, 1, 0)
+
+local rosterLayout = Instance.new("UIListLayout", playerScrollFrame)
+rosterLayout.SortOrder = Enum.SortOrder.LayoutOrder
+rosterLayout.Padding = UDim.new(0, 4)
+
+local rosterPad = Instance.new("UIPadding", playerScrollFrame)
+rosterPad.PaddingTop = UDim.new(0, 4)
+rosterPad.PaddingBottom = UDim.new(0, 4)
+rosterPad.PaddingLeft = UDim.new(0, 4)
+rosterPad.PaddingRight = UDim.new(0, 4)
+
+local function refreshRoster()
+    for _, child in ipairs(playerScrollFrame:GetChildren()) do
+        if child:IsA("Frame") then
+            child:Destroy()
+        end
+    end
+
+    local playersList = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            table.insert(playersList, plr)
+        end
+    end
+    table.sort(playersList, function(a, b) return a.Name:lower() < b.Name:lower() end)
+
+    for idx, plr in ipairs(playersList) do
+        local item = Instance.new("Frame")
+        item.Size = UDim2.new(1, 0, 0, 30)
+        item.LayoutOrder = idx
+        item.BackgroundColor3 = UI.Input
+        item.BorderSizePixel = 0
+        item.Parent = playerScrollFrame
+        addCorner(item, 6)
+
+        local nameLbl = Instance.new("TextLabel")
+        nameLbl.Size = UDim2.new(1, -148, 1, 0)
+        nameLbl.Position = UDim2.new(0, 8, 0, 0)
+        nameLbl.BackgroundTransparency = 1
+        nameLbl.Text = plr.DisplayName .. " (@" .. plr.Name .. ")"
+        nameLbl.TextColor3 = UI.Text
+        nameLbl.TextSize = 11
+        nameLbl.Font = Enum.Font.GothamMedium
+        nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+        nameLbl.Parent = item
+
+        local function buildTagBtn(txt, offsetFromRight, w, col, cb)
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(0, w, 0, 22)
+            btn.Position = UDim2.new(1, offsetFromRight, 0.5, -11)
+            btn.BackgroundColor3 = UI.Card
+            btn.BorderSizePixel = 0
+            btn.Text = txt
+            btn.TextColor3 = col
+            btn.TextSize = 10
+            btn.Font = Enum.Font.GothamBold
+            btn.AutoButtonColor = false
+            btn.Parent = item
+            addCorner(btn, 5)
+            addStroke(btn, col, 1, 0.35)
+            btn.Activated:Connect(cb)
+            return btn
+        end
+
+        buildTagBtn("Go", -38, 32, UI.Close, function()
+            primaryTarget = plr
+            targetBox.Text = plr.Name
+            updateSummaryText()
+            task.spawn(function() resetPlayer(plr) end)
+        end)
+
+        buildTagBtn("Pool", -76, 34, UI.Sky, function()
+            if not isPlayerSelected(plr) then
+                table.insert(selectedPlayers, plr)
+                Notify("Pool", "Added " .. plr.Name, 2)
+            end
+            updateSummaryText()
+        end)
+
+        buildTagBtn("WL", -112, 32, UI.Green, function()
+            whitelist[plr.UserId] = not whitelist[plr.UserId]
+            updateSummaryText()
+            Notify("Whitelist", plr.Name .. (whitelist[plr.UserId] and " protected" or " removed"), 2)
+        end)
+    end
+
+    updateSummaryText()
+end
+
+RootMaid:GiveTask(Players.PlayerAdded:Connect(refreshRoster))
+RootMaid:GiveTask(Players.PlayerRemoving:Connect(function(plr)
+    if primaryTarget == plr then primaryTarget = nil end
+    for i = #selectedPlayers, 1, -1 do
+        if selectedPlayers[i] == plr then
+            table.remove(selectedPlayers, i)
+        end
+    end
+    refreshRoster()
+end))
+refreshRoster()
+
+-- ==========================================
+-- Tab 4: Config & Keybinds
+-- ==========================================
+local configPage = pages["Config"]
+addHintRow(configPage, "Keybinds: E + Click picks target • 0 cancels active reset • 1-4 quick roles", UI.Accent)
+
+addToggleRow(configPage, "Mute Button Sound Effects", false, UI.Muted, function(muted)
+    muteButtonSounds = muted
+    updateAllSounds()
+end)
+
+addToggleRow(configPage, "Lock Floating Button Positions", false, UI.Recall, function(locked)
+    buttonsLocked = locked
+end)
+
+addToggleRow(configPage, "Stop Active Reset on Respawn", true, UI.Sky, function(enabled)
+    autoRestoreOnDeath = enabled
+end)
+
+addActionRow(configPage, "Dock All Floating Buttons", UI.Recall, function()
+    recallAllDocked()
+end)
+
+addActionRow(configPage, "Unload Script & Clean Up", UI.Close, function()
+    for key in pairs(loops) do
+        stopLoopKey(key)
+    end
+    RootMaid:Destroy()
+    Notify("Reset Player", "Unloaded cleanly", 2)
+end)
+
+-- ==========================================
+-- Keybinds & Character Safety
+-- ==========================================
+local eKeyHeld = false
+local playerMouse = LocalPlayer:GetMouse()
+
+RootMaid:GiveTask(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == Enum.KeyCode.E then
+        eKeyHeld = true
+    elseif input.KeyCode == Enum.KeyCode.Zero then
+        for key in pairs(loops) do
+            stopLoopKey(key)
+        end
+        pcall(function()
+            local char = LocalPlayer.Character
+            local rp = char and char:FindFirstChild("HumanoidRootPart")
+            if rp then
+                clearRootReference(rp)
+                rp.AssemblyLinearVelocity = Vector3.zero
+                rp.AssemblyAngularVelocity = Vector3.zero
+            end
+        end)
+        Notify("Reset Player", "Stopped active loops & cleared velocity", 2)
+    elseif input.KeyCode == Enum.KeyCode.One then
+        local t = findSheriffWithFallback()
+        if t then task.spawn(function() resetPlayer(t) end) end
+    elseif input.KeyCode == Enum.KeyCode.Two then
+        local t = findMurderer()
+        if t then task.spawn(function() resetPlayer(t) end) end
+    elseif input.KeyCode == Enum.KeyCode.Three then
+        local t = getResolvedPrimaryTarget()
+        if t then task.spawn(function() resetPlayer(t) end) end
+    elseif input.KeyCode == Enum.KeyCode.Four then
+        if not isGlobalResetting then
+            isGlobalResetting = true
+            task.spawn(function()
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer and not isWhitelisted(p) then
+                        resetPlayer(p)
+                        task.wait(0.1)
+                    end
+                end
+                isGlobalResetting = false
+            end)
+        end
+    end
+end))
+
+RootMaid:GiveTask(UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.E then
+        eKeyHeld = false
+    end
+end))
+
+if playerMouse then
+    RootMaid:GiveTask(playerMouse.Button1Down:Connect(function()
+        if eKeyHeld and playerMouse.Target then
+            local model = playerMouse.Target:FindFirstAncestorOfClass("Model")
+            local picked = model and Players:GetPlayerFromCharacter(model)
+            if picked and picked ~= LocalPlayer then
+                primaryTarget = picked
+                targetBox.Text = picked.Name
+                updateSummaryText()
+                Notify("E + Click", "Selected " .. picked.Name, 1.8)
+            end
+        end
+    end))
+end
+
+RootMaid:GiveTask(LocalPlayer.CharacterAdded:Connect(function()
+    if autoRestoreOnDeath then
+        for key in pairs(loops) do
+            stopLoopKey(key)
+        end
+    end
+end))
+
+selectTab("Reset")
+Notify("Reset Player V2", "Loaded standalone hub", 2)
