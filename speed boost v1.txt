@@ -1,0 +1,837 @@
+-- Standalone Shortcut: Speed Boost V1 + Custom Speed Number
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local PRESETS = {
+	{
+		Name = "Speed 5",
+		Key = Enum.KeyCode.One,
+		PO = Vector3.new(0, 0.7, 0.5),
+		RO = CFrame.Angles(0, 0, 0),
+		Color = Color3.fromRGB(56, 189, 248),
+	},
+	{
+		Name = "Speed 10",
+		Key = Enum.KeyCode.Two,
+		PO = Vector3.new(0, 0.7, 0.1),
+		RO = CFrame.Angles(0, 0, 0),
+		Color = Color3.fromRGB(251, 146, 60),
+	},
+	{
+		Name = "Invert",
+		Key = Enum.KeyCode.Three,
+		PO = Vector3.new(0, 0.7, -0.8),
+		RO = CFrame.Angles(0, 0, 0),
+		Color = Color3.fromRGB(167, 139, 250),
+	},
+	{
+		Name = "Elevator",
+		Key = Enum.KeyCode.Four,
+		PO = Vector3.new(0, -3, 0),
+		RO = CFrame.Angles(math.rad(-90), 0, math.rad(3.34)),
+		Color = Color3.fromRGB(244, 114, 182),
+	},
+}
+
+local UI = {
+	Shell = Color3.fromRGB(15, 18, 25),
+	Card = Color3.fromRGB(24, 28, 39),
+	Input = Color3.fromRGB(11, 13, 19),
+	Line = Color3.fromRGB(45, 52, 70),
+	Text = Color3.fromRGB(241, 245, 249),
+	Muted = Color3.fromRGB(148, 163, 184),
+	Green = Color3.fromRGB(34, 197, 94),
+	GreenDark = Color3.fromRGB(9, 24, 14),
+	Accent = Color3.fromRGB(45, 212, 191),
+	Recall = Color3.fromRGB(234, 179, 8),
+	Close = Color3.fromRGB(239, 68, 68),
+}
+
+local GUI_NAME = "SpeedBoostV1_Hub"
+local oldGui = playerGui:FindFirstChild(GUI_NAME)
+if oldGui then
+	oldGui:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = playerGui
+
+local function corner(parent, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r)
+	c.Parent = parent
+	return c
+end
+
+local function border(parent, col, thick)
+	local s = Instance.new("UIStroke")
+	s.Color = col or UI.Line
+	s.Thickness = thick or 1
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = parent
+	return s
+end
+
+-- Small "+" reopen button (draggable with firm grip, non-slippery)
+local plusBtn = Instance.new("TextButton")
+plusBtn.Name = "PlusReopenButton"
+plusBtn.Size = UDim2.new(0, 34, 0, 34)
+plusBtn.Position = UDim2.new(0, 96, 0.3, 0)
+plusBtn.BackgroundColor3 = UI.Card
+plusBtn.BorderSizePixel = 0
+plusBtn.Text = "+"
+plusBtn.TextColor3 = UI.Green
+plusBtn.TextSize = 20
+plusBtn.Font = Enum.Font.GothamBold
+plusBtn.AutoButtonColor = false
+plusBtn.Visible = false
+plusBtn.ZIndex = 25
+plusBtn.Parent = screenGui
+corner(plusBtn, 8)
+border(plusBtn, UI.Green, 1.4)
+
+-- Main Container
+local main = Instance.new("Frame")
+main.Name = "MainHub"
+main.Size = UDim2.new(0, 336, 0, 248)
+main.Position = UDim2.new(0, 96, 0.3, 0)
+main.BackgroundColor3 = UI.Shell
+main.BorderSizePixel = 0
+main.Active = true
+main.Parent = screenGui
+corner(main, 12)
+border(main, UI.Line, 1.2)
+
+-- Top Header Bar
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, -16, 0, 34)
+topBar.Position = UDim2.new(0, 8, 0, 8)
+topBar.BackgroundColor3 = UI.Card
+topBar.BorderSizePixel = 0
+topBar.Parent = main
+corner(topBar, 8)
+border(topBar, UI.Line, 1)
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -92, 1, 0)
+titleLabel.Position = UDim2.new(0, 10, 0, 0)
+titleLabel.BackgroundTransparency = 1
+titleLabel.Text = "SPEED BOOST V1 • 1-4 | 0 OFF"
+titleLabel.TextColor3 = UI.Text
+titleLabel.TextSize = 12
+titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.Parent = topBar
+
+-- Recall X button above features to return pulled-out buttons to the UI
+local recallBtn = Instance.new("TextButton")
+recallBtn.Name = "RecallFeaturesButton"
+recallBtn.Size = UDim2.new(0, 26, 0, 22)
+recallBtn.Position = UDim2.new(1, -60, 0.5, -11)
+recallBtn.BackgroundColor3 = UI.Input
+recallBtn.BorderSizePixel = 0
+recallBtn.Text = "×"
+recallBtn.TextColor3 = UI.Recall
+recallBtn.TextSize = 16
+recallBtn.Font = Enum.Font.GothamBold
+recallBtn.AutoButtonColor = false
+recallBtn.Parent = topBar
+corner(recallBtn, 6)
+border(recallBtn, UI.Recall, 1)
+
+-- Hide button (minimizes to small "+" button)
+local hideBtn = Instance.new("TextButton")
+hideBtn.Name = "HideButton"
+hideBtn.Size = UDim2.new(0, 26, 0, 22)
+hideBtn.Position = UDim2.new(1, -30, 0.5, -11)
+hideBtn.BackgroundColor3 = UI.Input
+hideBtn.BorderSizePixel = 0
+hideBtn.Text = "—"
+hideBtn.TextColor3 = UI.Text
+hideBtn.TextSize = 14
+hideBtn.Font = Enum.Font.GothamBold
+hideBtn.AutoButtonColor = false
+hideBtn.Parent = topBar
+corner(hideBtn, 6)
+border(hideBtn, UI.Close, 1)
+
+hideBtn.MouseEnter:Connect(function()
+	hideBtn.BackgroundColor3 = UI.Close
+end)
+hideBtn.MouseLeave:Connect(function()
+	hideBtn.BackgroundColor3 = UI.Input
+end)
+
+-- Main Frame Dragging via Top Bar
+do
+	local dragging = false
+	local dragOrigin = Vector2.zero
+	local frameOrigin = UDim2.new()
+
+	topBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragOrigin = Vector2.new(input.Position.X, input.Position.Y)
+			frameOrigin = main.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragOrigin
+			main.Position = UDim2.new(
+				frameOrigin.X.Scale,
+				frameOrigin.X.Offset + delta.X,
+				frameOrigin.Y.Scale,
+				frameOrigin.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+end
+
+-- Target Input Row
+local targetBox = Instance.new("TextBox")
+targetBox.Name = "TargetBox"
+targetBox.Size = UDim2.new(1, -16, 0, 34)
+targetBox.Position = UDim2.new(0, 8, 0, 48)
+targetBox.BackgroundColor3 = UI.Input
+targetBox.BorderSizePixel = 0
+targetBox.PlaceholderText = "Type partial name (or E + Click)"
+targetBox.PlaceholderColor3 = UI.Muted
+targetBox.Text = ""
+targetBox.TextColor3 = UI.Text
+targetBox.TextSize = 13
+targetBox.ClearTextOnFocus = true
+targetBox.Font = Enum.Font.GothamMedium
+targetBox.Parent = main
+corner(targetBox, 8)
+local targetStroke = border(targetBox, UI.Line, 1.1)
+
+targetBox.Focused:Connect(function()
+	targetStroke.Color = UI.Green
+end)
+targetBox.FocusLost:Connect(function()
+	targetStroke.Color = UI.Line
+end)
+
+-- Custom Speed Number Row (e.g., type 1, 2, 3 and click Speed #)
+local customSpeedRow = Instance.new("Frame")
+customSpeedRow.Name = "CustomSpeedRow"
+customSpeedRow.Size = UDim2.new(1, -16, 0, 34)
+customSpeedRow.Position = UDim2.new(0, 8, 0, 88)
+customSpeedRow.BackgroundTransparency = 1
+customSpeedRow.Parent = main
+
+local speedNumBox = Instance.new("TextBox")
+speedNumBox.Name = "SpeedNumberInput"
+speedNumBox.Size = UDim2.new(0, 84, 1, 0)
+speedNumBox.Position = UDim2.new(0, 0, 0, 0)
+speedNumBox.BackgroundColor3 = UI.Input
+speedNumBox.BorderSizePixel = 0
+speedNumBox.PlaceholderText = "1-3..."
+speedNumBox.PlaceholderColor3 = UI.Muted
+speedNumBox.Text = "2"
+speedNumBox.TextColor3 = UI.Text
+speedNumBox.TextSize = 13
+speedNumBox.ClearTextOnFocus = true
+speedNumBox.Font = Enum.Font.GothamBold
+speedNumBox.Parent = customSpeedRow
+corner(speedNumBox, 8)
+local speedNumStroke = border(speedNumBox, UI.Line, 1.1)
+
+speedNumBox.Focused:Connect(function()
+	speedNumStroke.Color = UI.Accent
+end)
+speedNumBox.FocusLost:Connect(function()
+	speedNumStroke.Color = UI.Line
+end)
+
+local customSpeedBtn = Instance.new("TextButton")
+customSpeedBtn.Name = "CustomSpeedButton"
+customSpeedBtn.Size = UDim2.new(1, -92, 1, 0)
+customSpeedBtn.Position = UDim2.new(0, 92, 0, 0)
+customSpeedBtn.BackgroundColor3 = UI.Card
+customSpeedBtn.BorderSizePixel = 0
+customSpeedBtn.Text = "Speed #"
+customSpeedBtn.TextColor3 = UI.Accent
+customSpeedBtn.TextSize = 13
+customSpeedBtn.Font = Enum.Font.GothamBold
+customSpeedBtn.AutoButtonColor = false
+customSpeedBtn.Parent = customSpeedRow
+corner(customSpeedBtn, 8)
+local customSpeedStroke = border(customSpeedBtn, UI.Accent, 1.2)
+customSpeedStroke.Transparency = 0.35
+
+-- Sub-header Strip Directly Above Feature Grid with Quick Dock All
+local featureStrip = Instance.new("Frame")
+featureStrip.Name = "FeatureStrip"
+featureStrip.Size = UDim2.new(1, -16, 0, 22)
+featureStrip.Position = UDim2.new(0, 8, 0, 128)
+featureStrip.BackgroundTransparency = 1
+featureStrip.Parent = main
+
+local featureHint = Instance.new("TextLabel")
+featureHint.Size = UDim2.new(1, -76, 1, 0)
+featureHint.Position = UDim2.new(0, 2, 0, 0)
+featureHint.BackgroundTransparency = 1
+featureHint.Text = "Hold & drag to pull out"
+featureHint.TextColor3 = UI.Muted
+featureHint.TextSize = 11
+featureHint.TextXAlignment = Enum.TextXAlignment.Left
+featureHint.Font = Enum.Font.GothamMedium
+featureHint.Parent = featureStrip
+
+local returnAllBtn = Instance.new("TextButton")
+returnAllBtn.Name = "ReturnAllButton"
+returnAllBtn.Size = UDim2.new(0, 72, 1, 0)
+returnAllBtn.Position = UDim2.new(1, -72, 0, 0)
+returnAllBtn.BackgroundColor3 = UI.Card
+returnAllBtn.BorderSizePixel = 0
+returnAllBtn.Text = "× Dock All"
+returnAllBtn.TextColor3 = UI.Recall
+returnAllBtn.TextSize = 11
+returnAllBtn.Font = Enum.Font.GothamBold
+returnAllBtn.AutoButtonColor = false
+returnAllBtn.Parent = featureStrip
+corner(returnAllBtn, 6)
+border(returnAllBtn, UI.Line, 1)
+
+-- Feature Grid
+local grid = Instance.new("Frame")
+grid.Name = "FeatureGrid"
+grid.Size = UDim2.new(1, -16, 0, 82)
+grid.Position = UDim2.new(0, 8, 0, 156)
+grid.BackgroundTransparency = 1
+grid.Parent = main
+
+local gridLayout = Instance.new("UIGridLayout")
+gridLayout.CellSize = UDim2.new(0.5, -5, 0.5, -5)
+gridLayout.CellPadding = UDim2.new(0, 10, 0, 10)
+gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+gridLayout.Parent = grid
+
+-- Runtime State
+local activePreset = nil
+local activeButton = nil
+local activeCustomSpeed = false
+local hbConn, animConn, targetRespawnConn
+local targetPlayer, targetRoot
+local savedState = {}
+local buttonsByPreset = {}
+local dockCallbacks = {}
+local activeDragOwner = nil
+
+local function recallAllFeatures()
+	for _, dockFn in ipairs(dockCallbacks) do
+		dockFn()
+	end
+end
+
+recallBtn.Activated:Connect(recallAllFeatures)
+returnAllBtn.Activated:Connect(recallAllFeatures)
+
+local function findTarget()
+	local query = targetBox.Text:lower():gsub("%s+", "")
+	if query == "" then
+		return nil
+	end
+
+	local partialMatch = nil
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then
+			local uname = plr.Name:lower()
+			local dname = (plr.DisplayName or ""):lower():gsub("%s+", "")
+
+			if uname:sub(1, #query) == query or dname:sub(1, #query) == query then
+				return plr
+			end
+			if not partialMatch and (uname:find(query, 1, true) or dname:find(query, 1, true)) then
+				partialMatch = plr
+			end
+		end
+	end
+
+	return partialMatch
+end
+
+local function zeroVelocity(root)
+	root.Velocity = Vector3.zero
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+	root.RotVelocity = Vector3.zero
+end
+
+local function setRootRef(root, refPart)
+	if typeof(sethiddenproperty) ~= "function" then
+		return
+	end
+	pcall(function()
+		if refPart and typeof(InstanceHandle) == "table" and InstanceHandle.new then
+			sethiddenproperty(root, "PhysicsRepRootRef", InstanceHandle.new(refPart))
+		else
+			sethiddenproperty(root, "PhysicsRepRootRef", nil)
+		end
+		sethiddenproperty(root, "PhysicsRepRootPart", refPart)
+	end)
+end
+
+local function styleFeatureButton(preset, btn, isOn)
+	if not btn or not preset then
+		return
+	end
+	if isOn then
+		btn.BackgroundColor3 = UI.Green
+		btn.TextColor3 = UI.GreenDark
+	else
+		btn.BackgroundColor3 = UI.Card
+		btn.TextColor3 = preset.Color
+	end
+end
+
+local function styleCustomSpeedButton(isOn)
+	if isOn then
+		customSpeedBtn.BackgroundColor3 = UI.Green
+		customSpeedBtn.TextColor3 = UI.GreenDark
+	else
+		customSpeedBtn.BackgroundColor3 = UI.Card
+		customSpeedBtn.TextColor3 = UI.Accent
+	end
+end
+
+local function stopWeld()
+	if hbConn then hbConn:Disconnect() hbConn = nil end
+	if animConn then animConn:Disconnect() animConn = nil end
+	if targetRespawnConn then targetRespawnConn:Disconnect() targetRespawnConn = nil end
+
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+
+	if root then
+		setRootRef(root, nil)
+		zeroVelocity(root)
+	end
+
+	if hum then
+		hum.PlatformStand = savedState.PlatformStand or false
+		hum.AutoRotate = if savedState.AutoRotate ~= nil then savedState.AutoRotate else true
+		for state, enabled in pairs(savedState.States or {}) do
+			hum:SetStateEnabled(state, enabled)
+		end
+		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+
+	if activeButton and activePreset then
+		styleFeatureButton(activePreset, activeButton, false)
+	end
+	if activeCustomSpeed then
+		styleCustomSpeedButton(false)
+	end
+
+	activePreset = nil
+	activeButton = nil
+	activeCustomSpeed = false
+	targetPlayer = nil
+	targetRoot = nil
+	savedState = {}
+end
+
+local function getCurrentOffset()
+	if activeCustomSpeed then
+		local num = tonumber(speedNumBox.Text) or 1
+		-- Scales speed cleanly from the number typed (e.g. 1 -> 0.9, 2 -> 0.5, 3 -> 0.25)
+		local clamped = math.clamp(num, -25, 25)
+		local zOffset = 1.1 - (clamped * 0.22)
+		return Vector3.new(0, 0.7, zOffset), CFrame.Angles(0, 0, 0)
+	end
+	if activePreset then
+		return activePreset.PO, activePreset.RO
+	end
+	return Vector3.new(0, 0.7, 0.5), CFrame.Angles(0, 0, 0)
+end
+
+local function attachToFoundPlayer(found)
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		return false
+	end
+
+	if activePreset ~= nil or activeCustomSpeed then
+		if activeButton and activePreset then
+			styleFeatureButton(activePreset, activeButton, false)
+		end
+		if activeCustomSpeed then
+			styleCustomSpeedButton(false)
+		end
+
+		if targetPlayer ~= found then
+			targetPlayer = found
+			targetRoot = targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart")
+			if targetRespawnConn then
+				targetRespawnConn:Disconnect()
+			end
+			targetRespawnConn = targetPlayer.CharacterAdded:Connect(function(newChar)
+				targetRoot = newChar:WaitForChild("HumanoidRootPart", 5)
+			end)
+		end
+		return true
+	end
+
+	targetPlayer = found
+	targetRoot = targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+	savedState = {
+		PlatformStand = hum.PlatformStand,
+		AutoRotate = hum.AutoRotate,
+		States = {},
+	}
+	for _, st in ipairs({
+		Enum.HumanoidStateType.GettingUp,
+		Enum.HumanoidStateType.Ragdoll,
+		Enum.HumanoidStateType.FallingDown,
+	}) do
+		savedState.States[st] = hum:GetStateEnabled(st)
+		hum:SetStateEnabled(st, false)
+	end
+
+	hum.PlatformStand = true
+	hum.AutoRotate = false
+
+	targetRespawnConn = targetPlayer.CharacterAdded:Connect(function(newChar)
+		targetRoot = newChar:WaitForChild("HumanoidRootPart", 5)
+	end)
+
+	animConn = RunService.Heartbeat:Connect(function()
+		local c = player.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if h then
+			for _, track in ipairs(h:GetPlayingAnimationTracks()) do
+				track:Stop(0)
+			end
+		end
+	end)
+
+	hbConn = RunService.Heartbeat:Connect(function()
+		if not activePreset and not activeCustomSpeed then
+			return
+		end
+		local c = player.Character
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		if not root or not h then
+			return
+		end
+
+		if not targetRoot or not targetRoot:IsDescendantOf(workspace) then
+			local tc = targetPlayer and targetPlayer.Character
+			targetRoot = tc and tc:FindFirstChild("HumanoidRootPart")
+			if not targetRoot then
+				return
+			end
+		end
+
+		local po, ro = getCurrentOffset()
+		h.PlatformStand = true
+		h.AutoRotate = false
+		setRootRef(root, targetRoot)
+		root.CFrame = targetRoot.CFrame * CFrame.new(po) * ro
+		zeroVelocity(root)
+	end)
+
+	return true
+end
+
+local function togglePreset(preset, btn)
+	if activePreset == preset and not activeCustomSpeed then
+		stopWeld()
+		return
+	end
+
+	local found = findTarget()
+	if not found then
+		targetBox.Text = ""
+		targetBox.PlaceholderText = "No player matched!"
+		task.delay(1.5, function()
+			if targetBox.PlaceholderText == "No player matched!" then
+				targetBox.PlaceholderText = "Type partial name (or E + Click)"
+			end
+		end)
+		return
+	end
+
+	activeCustomSpeed = false
+	local ok = attachToFoundPlayer(found)
+	if not ok then
+		return
+	end
+
+	activePreset = preset
+	activeButton = btn
+	styleFeatureButton(preset, btn, true)
+end
+
+customSpeedBtn.Activated:Connect(function()
+	if activeCustomSpeed then
+		stopWeld()
+		return
+	end
+
+	local found = findTarget()
+	if not found then
+		targetBox.Text = ""
+		targetBox.PlaceholderText = "No player matched!"
+		task.delay(1.5, function()
+			if targetBox.PlaceholderText == "No player matched!" then
+				targetBox.PlaceholderText = "Type partial name (or E + Click)"
+			end
+		end)
+		return
+	end
+
+	local ok = attachToFoundPlayer(found)
+	if not ok then
+		return
+	end
+
+	activePreset = nil
+	activeButton = nil
+	activeCustomSpeed = true
+	styleCustomSpeedButton(true)
+end)
+
+-- Deliberate grip settings so buttons don't slip accidentally
+local PULL_DISTANCE = 28
+local PULL_HOLD_TIME = 0.25
+
+for idx, preset in ipairs(PRESETS) do
+	local btn = Instance.new("TextButton")
+	btn.Name = preset.Name .. "Btn"
+	btn.LayoutOrder = idx
+	btn.Size = UDim2.new(0, 148, 0, 36)
+	btn.BackgroundColor3 = UI.Card
+	btn.BorderSizePixel = 0
+	btn.Text = preset.Name
+	btn.TextColor3 = preset.Color
+	btn.TextSize = 13
+	btn.Font = Enum.Font.GothamBold
+	btn.AutoButtonColor = false
+	btn.ZIndex = 6
+	btn.Parent = grid
+	corner(btn, 8)
+	local btnBorder = border(btn, preset.Color, 1.2)
+	btnBorder.Transparency = 0.35
+
+	buttonsByPreset[preset] = btn
+
+	local holding = false
+	local pulledOut = false
+	local dragged = false
+	local pressClock = 0
+	local pressPos = Vector2.zero
+	local startPos = UDim2.new()
+
+	local function dockBack()
+		if pulledOut then
+			pulledOut = false
+			btn.Parent = grid
+		end
+	end
+	table.insert(dockCallbacks, dockBack)
+
+	btn.InputBegan:Connect(function(input)
+		if activeDragOwner ~= nil then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			activeDragOwner = btn
+			holding = true
+			dragged = false
+			pressClock = os.clock()
+			pressPos = Vector2.new(input.Position.X, input.Position.Y)
+			startPos = btn.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if activeDragOwner ~= btn or not holding then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+
+		local nowPos = Vector2.new(input.Position.X, input.Position.Y)
+		local delta = nowPos - pressPos
+		local heldLongEnough = (os.clock() - pressClock) >= PULL_HOLD_TIME
+
+		if not dragged and heldLongEnough and delta.Magnitude >= PULL_DISTANCE then
+			dragged = true
+			if not pulledOut then
+				pulledOut = true
+				local abs = btn.AbsolutePosition
+				btn.Parent = screenGui
+				btn.Size = UDim2.new(0, 126, 0, 36)
+				btn.Position = UDim2.new(0, abs.X, 0, abs.Y)
+				startPos = btn.Position
+			end
+		end
+
+		if dragged and pulledOut then
+			btn.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if activeDragOwner ~= btn or not holding then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			holding = false
+			activeDragOwner = nil
+
+			if not dragged then
+				togglePreset(preset, btn)
+			end
+		end
+	end)
+end
+
+-- Draggable "+" button with firm grip so it doesn't slip on taps
+do
+	local holdingPlus = false
+	local movedPlus = false
+	local plusPressClock = 0
+	local plusPressPos = Vector2.zero
+	local plusStartPos = UDim2.new()
+
+	plusBtn.InputBegan:Connect(function(input)
+		if activeDragOwner ~= nil then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			activeDragOwner = plusBtn
+			holdingPlus = true
+			movedPlus = false
+			plusPressClock = os.clock()
+			plusPressPos = Vector2.new(input.Position.X, input.Position.Y)
+			plusStartPos = plusBtn.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if activeDragOwner ~= plusBtn or not holdingPlus then
+			return
+		end
+		if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+
+		local nowPos = Vector2.new(input.Position.X, input.Position.Y)
+		local delta = nowPos - plusPressPos
+		local heldLongEnough = (os.clock() - plusPressClock) >= PULL_HOLD_TIME
+
+		if not movedPlus and heldLongEnough and delta.Magnitude >= PULL_DISTANCE then
+			movedPlus = true
+		end
+
+		if movedPlus then
+			plusBtn.Position = UDim2.new(
+				plusStartPos.X.Scale,
+				plusStartPos.X.Offset + delta.X,
+				plusStartPos.Y.Scale,
+				plusStartPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if activeDragOwner ~= plusBtn or not holdingPlus then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			holdingPlus = false
+			activeDragOwner = nil
+
+			if not movedPlus then
+				plusBtn.Visible = false
+				main.Position = plusBtn.Position
+				main.Visible = true
+			end
+		end
+	end)
+end
+
+-- Keybinds: 1-4 for presets, 0 to stop, E + Click to select target
+local eHeld = false
+local mouse = player:GetMouse()
+
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then
+		return
+	end
+	if input.KeyCode == Enum.KeyCode.E then
+		eHeld = true
+	elseif input.KeyCode == Enum.KeyCode.Zero then
+		stopWeld()
+	else
+		for _, preset in ipairs(PRESETS) do
+			if input.KeyCode == preset.Key then
+				togglePreset(preset, buttonsByPreset[preset])
+				break
+			end
+		end
+	end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+	if input.KeyCode == Enum.KeyCode.E then
+		eHeld = false
+	end
+end)
+
+mouse.Button1Down:Connect(function()
+	if eHeld and mouse.Target then
+		local model = mouse.Target:FindFirstAncestorOfClass("Model")
+		local clicked = model and Players:GetPlayerFromCharacter(model)
+		if clicked and clicked ~= player then
+			targetBox.Text = clicked.Name
+		end
+	end
+end)
+
+player.CharacterAdded:Connect(function()
+	if activePreset or activeCustomSpeed then
+		stopWeld()
+	end
+end)
+
+hideBtn.Activated:Connect(function()
+	main.Visible = false
+	plusBtn.Position = main.Position
+	plusBtn.Visible = true
+end)
