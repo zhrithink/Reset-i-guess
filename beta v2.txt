@@ -1,0 +1,2192 @@
+-- Free?? [BETA] Mobile Script (Fill Highlight Only + StepTracersOnly Logic + Smooth Drag UI)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+local Stats = game:GetService("Stats")
+local CoreGui = game:GetService("CoreGui")
+
+local LP = Players.LocalPlayer
+local PlayerGui = LP:WaitForChild("PlayerGui")
+
+if _G.FreeStuffUnload then
+	pcall(_G.FreeStuffUnload)
+end
+
+local Connections = {}
+local function Keep(conn)
+	table.insert(Connections, conn)
+	return conn
+end
+
+local function GetSafeGuiParent()
+	local okCore, coreRes = pcall(function()
+		local test = Instance.new("Folder")
+		test.Name = "_UIProbe"
+		test.Parent = CoreGui
+		test:Destroy()
+		return CoreGui
+	end)
+	if okCore and coreRes then
+		return CoreGui
+	end
+	return PlayerGui
+end
+
+local GuiRoot = GetSafeGuiParent()
+
+--==================================================--
+-- STATE & CONFIGURATION
+--==================================================--
+local State = {
+	-- Sheriff / Main
+	silentAim = false,
+	shootThroughWalls = false,
+	autoShoot = false,
+	autoGrabGun = false,
+	autoStealGun = false,
+	predictionMult = 2.5,
+
+	-- Murderer / Main
+	knifeAimbot = false,
+	knifeAutoThrow = false,
+	knifeWallThrow = false,
+	autoStab = false,
+
+	-- Target & Reset
+	targetQuery = "",
+	autoResetMurd = false,
+	autoResetSheriff = false,
+	autoResetTarget = false,
+	resetIntensity = 1.0,
+
+	-- Roles & ESP (Fill Highlight Only + StepTracersOnly Logic + MM2 Role Colors + Grey "Dead" Lobby)
+	espEnabled = false,
+	espTracers = false,
+	espMurderer = true,
+	espSheriff = true,
+	espHero = true,
+	espInnocent = true,
+	espDead = true,
+	espHighlight = true,
+	espFill = true,
+	espShowName = true,
+	espShowRole = true,
+	espShowDistance = true,
+	espGunDrop = true,
+	espTextSize = 13,
+	espMaxDistance = 2000,
+
+	-- Player & Misc
+	speedEnabled = false,
+	walkSpeed = 22,
+	noclip = false,
+	antiAfk = true,
+	showPins = true,
+}
+
+--==================================================--
+-- ROUND DETECTION & LIVE ALIVE CHECKS
+--==================================================--
+local LobbyCFrame = CFrame.new(14.22, 516.64, -25.61)
+local CachedMap = nil
+local lastMapCheck = 0
+local lastRoundActiveCache = false
+local lastRoundCheck = 0
+
+local function FindActiveMap()
+	if CachedMap and CachedMap.Parent then
+		return CachedMap
+	end
+	if tick() - lastMapCheck < 1.5 then
+		return nil
+	end
+	lastMapCheck = tick()
+	CachedMap = nil
+
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if obj:IsA("Model") or obj:IsA("Folder") then
+			local n = obj.Name:lower()
+			if (n == "map" or n:find("map")) and not n:find("vote") then
+				if obj:FindFirstChild("Spawns") or obj:FindFirstChild("CoinContainer") or obj:FindFirstChild("Spawn") then
+					CachedMap = obj
+					return obj
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function HasKnifeTool(plr)
+	if not plr then return false end
+	local char = plr.Character
+	if char then
+		for _, tool in ipairs(char:GetChildren()) do
+			if tool:IsA("Tool") then
+				local n = tool.Name:lower()
+				if n:find("knife") or n == "theknife" then
+					return true
+				end
+			end
+		end
+	end
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	if bp then
+		for _, tool in ipairs(bp:GetChildren()) do
+			if tool:IsA("Tool") then
+				local n = tool.Name:lower()
+				if n:find("knife") or n == "theknife" then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function HasGunTool(plr)
+	if not plr then return false end
+	local char = plr.Character
+	if char then
+		for _, tool in ipairs(char:GetChildren()) do
+			if tool:IsA("Tool") then
+				local n = tool.Name:lower()
+				if n:find("gun") or n:find("revolver") then
+					return true
+				end
+			end
+		end
+	end
+	local bp = plr:FindFirstChildOfClass("Backpack")
+	if bp then
+		for _, tool in ipairs(bp:GetChildren()) do
+			if tool:IsA("Tool") then
+				local n = tool.Name:lower()
+				if n:find("gun") or n:find("revolver") then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function IsRoundActive()
+	if tick() - lastRoundCheck < 0.5 then
+		return lastRoundActiveCache
+	end
+	lastRoundCheck = tick()
+
+	if FindActiveMap() ~= nil then
+		lastRoundActiveCache = true
+		return true
+	end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if HasKnifeTool(p) or HasGunTool(p) then
+			lastRoundActiveCache = true
+			return true
+		end
+	end
+	local root = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	if root and (root.Position - LobbyCFrame.Position).Magnitude > 140 then
+		lastRoundActiveCache = true
+		return true
+	end
+	lastRoundActiveCache = false
+	return false
+end
+
+local function IsCharacterAlive(char)
+	if not char or not char.Parent then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local root = char:FindFirstChild("HumanoidRootPart")
+		or char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+	if not hum or not hum.Parent or not root or not root.Parent then
+		return false
+	end
+	if hum.Health <= 0 then
+		return false
+	end
+	if hum:GetAttribute("Dead") == true or char:GetAttribute("Dead") == true then
+		return false
+	end
+	return true
+end
+
+local function IsLocalPlayerAlive()
+	return IsCharacterAlive(LP.Character)
+end
+
+local function IsPlayerAlive(plr)
+	if not plr or not plr.Parent then return false end
+	if plr:GetAttribute("Dead") == true or plr:GetAttribute("Eliminated") == true then
+		return false
+	end
+	return IsCharacterAlive(plr.Character)
+end
+
+local function IsPlayerInLobby(plr, roundActive)
+	if not roundActive then
+		return true
+	end
+	if not plr or not plr.Character then
+		return true
+	end
+	local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+		or plr.Character:FindFirstChild("UpperTorso")
+		or plr.Character:FindFirstChild("Torso")
+	if hrp and (hrp.Position - LobbyCFrame.Position).Magnitude <= 125 and not HasKnifeTool(plr) and not HasGunTool(plr) then
+		return true
+	end
+	return false
+end
+
+--==================================================--
+-- ROLE DETECTION & CACHE
+--==================================================--
+local CachedRoleData = {}
+local RoleCacheByUserId = {}
+local lastRoleSync = 0
+local roleSyncInFlight = false
+
+local function NormalizeRoleName(raw)
+	if type(raw) ~= "string" then return nil end
+	local s = raw:lower()
+	if s:find("lobby") or s:find("spect") or s:find("dead") or s:find("none") then return "Dead" end
+	if s:find("murd") then return "Murderer" end
+	if s:find("hero") then return "Hero" end
+	if s:find("sher") then return "Sheriff" end
+	if s:find("inno") then return "Innocent" end
+	return nil
+end
+
+local function SyncRolesOnce(force)
+	if not IsRoundActive() then
+		table.clear(RoleCacheByUserId)
+		return
+	end
+	if roleSyncInFlight then return end
+	if not force and (tick() - lastRoleSync) < 2.0 then return end
+	roleSyncInFlight = true
+	lastRoleSync = tick()
+
+	task.spawn(function()
+		pcall(function()
+			local remote = ReplicatedStorage:FindFirstChild("GetPlayerData", true)
+			if remote and remote:IsA("RemoteFunction") then
+				local ok, data = pcall(function() return remote:InvokeServer() end)
+				if ok and type(data) == "table" then
+					CachedRoleData = data
+				end
+			end
+		end)
+
+		local nextRoles = {}
+		local foundMurdId = nil
+		local foundSheriffId = nil
+		local foundHeroId = nil
+
+		for _, p in ipairs(Players:GetPlayers()) do
+			if IsPlayerAlive(p) then
+				if not foundMurdId and HasKnifeTool(p) then
+					foundMurdId = p.UserId
+				end
+				if not foundSheriffId and HasGunTool(p) then
+					foundSheriffId = p.UserId
+				end
+			end
+		end
+
+		for _, p in ipairs(Players:GetPlayers()) do
+			if IsPlayerAlive(p) then
+				local assigned = nil
+				for _, attrName in ipairs({ "Role", "PlayerRole", "Team", "AssignedRole" }) do
+					local attr = p:GetAttribute(attrName) or (p.Character and p.Character:GetAttribute(attrName))
+					local norm = NormalizeRoleName(tostring(attr or ""))
+					if norm == "Murderer" or norm == "Sheriff" or norm == "Hero" then
+						assigned = norm
+						break
+					end
+				end
+
+				if not assigned and type(CachedRoleData[p.Name]) == "table" then
+					local d = CachedRoleData[p.Name]
+					if not d.Dead and not d.Killed then
+						local norm = NormalizeRoleName(tostring(d.Role or ""))
+						if norm == "Murderer" or norm == "Sheriff" or norm == "Hero" then
+							assigned = norm
+						end
+					end
+				end
+
+				if assigned == "Murderer" and not foundMurdId then
+					foundMurdId = p.UserId
+				elseif assigned == "Hero" and not foundHeroId then
+					foundHeroId = p.UserId
+				elseif assigned == "Sheriff" and not foundSheriffId then
+					foundSheriffId = p.UserId
+				end
+			end
+		end
+
+		for _, p in ipairs(Players:GetPlayers()) do
+			if not IsPlayerAlive(p) then
+				nextRoles[p.UserId] = "Dead"
+			elseif p.UserId == foundMurdId then
+				nextRoles[p.UserId] = "Murderer"
+			elseif p.UserId == foundSheriffId then
+				nextRoles[p.UserId] = "Sheriff"
+			elseif p.UserId == foundHeroId then
+				nextRoles[p.UserId] = "Hero"
+			else
+				nextRoles[p.UserId] = "Innocent"
+			end
+		end
+
+		RoleCacheByUserId = nextRoles
+		roleSyncInFlight = false
+	end)
+end
+
+local function GetRole(plr)
+	if not plr or not plr.Parent then return "Dead" end
+	if not IsPlayerAlive(plr) then
+		return "Dead"
+	end
+	if HasKnifeTool(plr) then
+		RoleCacheByUserId[plr.UserId] = "Murderer"
+		return "Murderer"
+	end
+	if HasGunTool(plr) then
+		if RoleCacheByUserId[plr.UserId] == "Hero" then
+			return "Hero"
+		end
+		RoleCacheByUserId[plr.UserId] = "Sheriff"
+		return "Sheriff"
+	end
+	for _, attrName in ipairs({ "Role", "PlayerRole", "Team", "AssignedRole" }) do
+		local attr = plr:GetAttribute(attrName) or (plr.Character and plr.Character:GetAttribute(attrName))
+		local norm = NormalizeRoleName(tostring(attr or ""))
+		if norm == "Murderer" or norm == "Sheriff" or norm == "Hero" then
+			RoleCacheByUserId[plr.UserId] = norm
+			return norm
+		end
+	end
+	local cached = RoleCacheByUserId[plr.UserId]
+	if cached == "Murderer" or cached == "Sheriff" or cached == "Hero" then
+		return cached
+	end
+	return "Innocent"
+end
+
+local function FindMurderer()
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and IsPlayerAlive(p) and GetRole(p) == "Murderer" then
+			return p
+		end
+	end
+	return nil
+end
+
+local function FindSheriff()
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and IsPlayerAlive(p) then
+			local r = GetRole(p)
+			if r == "Sheriff" or r == "Hero" then
+				return p
+			end
+		end
+	end
+	return nil
+end
+
+Keep(Players.PlayerRemoving:Connect(function(p)
+	RoleCacheByUserId[p.UserId] = nil
+end))
+
+local function GetFirstThreeWordsPrefix(rawText)
+	local words = {}
+	for w in tostring(rawText or ""):gmatch("%S+") do
+		table.insert(words, w:lower())
+		if #words >= 3 then break end
+	end
+	return table.concat(words, " ")
+end
+
+local function FindTargetByFirstThreeWords(rawText)
+	local prefix = GetFirstThreeWordsPrefix(rawText)
+	if prefix == "" then return nil end
+
+	local compactPrefix = prefix:gsub("%s+", "")
+	local partial = nil
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP then
+			local uName = p.Name:lower()
+			local dName = (p.DisplayName or ""):lower()
+			local uCompact = uName:gsub("%s+", "")
+			local dCompact = dName:gsub("%s+", "")
+
+			if uName:sub(1, #prefix) == prefix
+				or dName:sub(1, #prefix) == prefix
+				or uCompact:sub(1, #compactPrefix) == compactPrefix
+				or dCompact:sub(1, #compactPrefix) == compactPrefix
+			then
+				return p
+			end
+
+			if not partial and (
+				uName:find(prefix, 1, true)
+				or dName:find(prefix, 1, true)
+				or uCompact:find(compactPrefix, 1, true)
+				or dCompact:find(compactPrefix, 1, true)
+			) then
+				partial = p
+			end
+		end
+	end
+
+	return partial
+end
+
+local function GetEquippedTool(name)
+	local char = LP.Character
+	if not char then return nil end
+	for _, t in ipairs(char:GetChildren()) do
+		if t:IsA("Tool") and t.Name:lower():find(name:lower()) then
+			return t
+		end
+	end
+	return nil
+end
+
+local function HasAnyTool(name)
+	for _, container in ipairs({ LP.Character, LP:FindFirstChildOfClass("Backpack") }) do
+		if container then
+			for _, t in ipairs(container:GetChildren()) do
+				if t:IsA("Tool") and t.Name:lower():find(name:lower()) then
+					return t
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function GetPingSeconds()
+	local ok, ping = pcall(function()
+		return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+	end)
+	return ok and math.clamp(ping / 1000, 0.02, 0.5) or 0.08
+end
+
+local function TouchParts(a, b)
+	pcall(function()
+		if firetouchinterest then
+			firetouchinterest(a, b, 0)
+			firetouchinterest(a, b, 1)
+		end
+	end)
+end
+
+--==================================================--
+-- RESET V4 ENGINE (Protected by Alive Guard)
+--==================================================--
+local lastResetAttempt = 0
+local RESET_COOLDOWN = 0.5
+
+local function ClearRootRef(root)
+	pcall(function()
+		if sethiddenproperty then
+			sethiddenproperty(root, "PhysicsRepRootRef", nil)
+			sethiddenproperty(root, "PhysicsRepRootPart", nil)
+		end
+	end)
+end
+
+local function SetRootRef(root, target)
+	pcall(function()
+		if sethiddenproperty and InstanceHandle then
+			sethiddenproperty(root, "PhysicsRepRootRef", InstanceHandle.new(target))
+		end
+		if sethiddenproperty then
+			sethiddenproperty(root, "PhysicsRepRootPart", target)
+		end
+	end)
+end
+
+local function RestoreLocalCharacter(character, savedCFrame)
+	if not character then return end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local rootPart = character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not rootPart then return end
+
+	humanoid.PlatformStand = false
+	for _, track in ipairs(humanoid:GetPlayingAnimationTracks()) do
+		pcall(function() track:Stop(0) end)
+	end
+	rootPart.AssemblyLinearVelocity = Vector3.zero
+	rootPart.AssemblyAngularVelocity = Vector3.zero
+	rootPart.Velocity = Vector3.zero
+	rootPart.RotVelocity = Vector3.zero
+	if savedCFrame and IsLocalPlayerAlive() then
+		rootPart.CFrame = savedCFrame
+	end
+	ClearRootRef(rootPart)
+	if IsLocalPlayerAlive() then
+		pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+	end
+	for _, part in ipairs(character:GetDescendants()) do
+		if part:IsA("BasePart") then
+			part.CanCollide = true
+		end
+	end
+end
+
+local function ResetPlayerV4(targetPlayer)
+	if not IsLocalPlayerAlive() then return false end
+	if not targetPlayer or not targetPlayer.Parent or targetPlayer == LP then return false end
+	if not IsPlayerAlive(targetPlayer) then return false end
+	if tick() - lastResetAttempt < RESET_COOLDOWN then return false end
+	lastResetAttempt = tick()
+
+	local character = LP.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local rootPart = humanoid and humanoid.RootPart
+	local tCharacter = targetPlayer.Character
+	if not (character and humanoid and rootPart and tCharacter) then return false end
+
+	local tRootPart = tCharacter:FindFirstChild("HumanoidRootPart")
+	local tHead = tCharacter:FindFirstChild("Head")
+	if not tRootPart then return false end
+
+	local savedCFrame = rootPart.CFrame
+	humanoid.PlatformStand = true
+
+	local mult = math.clamp(tonumber(State.resetIntensity) or 1, 0.25, 4)
+	local downVel = -50000 * mult
+	local angVel = 7500 * mult
+
+	local bv = Instance.new("BodyVelocity")
+	bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+	bv.Velocity = Vector3.new(0, downVel, 0)
+	bv.Parent = rootPart
+
+	local bg = Instance.new("BodyGyro")
+	bg.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+	bg.P = 1000000
+	bg.Parent = rootPart
+
+	local prevDestroyHeight = Workspace.FallenPartsDestroyHeight
+	pcall(function() Workspace.FallenPartsDestroyHeight = 0 / 0 end)
+
+	local startTime = tick()
+	local duration = 0.65
+	local startStuds = -1.3
+	local completed = false
+	local cleaned = false
+	local conn
+
+	local function finish()
+		if cleaned then return end
+		cleaned = true
+		if conn then pcall(function() conn:Disconnect() end) conn = nil end
+		pcall(function() Workspace.FallenPartsDestroyHeight = prevDestroyHeight end)
+		if bv and bv.Parent then pcall(function() bv:Destroy() end) end
+		if bg and bg.Parent then pcall(function() bg:Destroy() end) end
+		ClearRootRef(rootPart)
+		RestoreLocalCharacter(character, savedCFrame)
+		completed = true
+	end
+
+	conn = RunService.Heartbeat:Connect(function()
+		if not IsLocalPlayerAlive() then
+			finish()
+			return
+		end
+		if tick() - startTime > duration or not targetPlayer.Character or not tRootPart.Parent or not character.Parent then
+			finish()
+			return
+		end
+		if tRootPart and tRootPart.Parent and rootPart and rootPart.Parent then
+			local basePos = tHead and tHead.Position or tRootPart.Position
+			local targetPos = basePos + Vector3.new(0, startStuds, 0)
+			rootPart.CFrame = CFrame.new(targetPos) * CFrame.Angles(math.pi / 2, 0, 0)
+			rootPart.AssemblyLinearVelocity = Vector3.new(0, downVel, 0)
+			rootPart.AssemblyAngularVelocity = Vector3.new(angVel, angVel, angVel)
+
+			for _ = 1, 3 do
+				TouchParts(rootPart, tRootPart)
+				if tHead then TouchParts(rootPart, tHead) end
+			end
+			SetRootRef(rootPart, tRootPart)
+		end
+	end)
+
+	while not completed and targetPlayer.Parent and IsLocalPlayerAlive() do
+		task.wait(0.05)
+	end
+	if not completed then finish() end
+	return true
+end
+
+--==================================================--
+-- SHERIFF: MANUAL SHOOT & POST-RESET AUTO STEAL GUN
+--==================================================--
+local function GetMurdererAimCFrame(forceWallBypass)
+	local mur = FindMurderer()
+	if not mur or not mur.Character then return nil, nil end
+	local targetRoot = mur.Character:FindFirstChild("HumanoidRootPart")
+	local targetHead = mur.Character:FindFirstChild("Head") or targetRoot
+	if not targetRoot then return nil, nil end
+
+	local predictedPos = targetHead.Position + (targetRoot.AssemblyLinearVelocity * GetPingSeconds() * State.predictionMult)
+	local wallBypass = forceWallBypass or State.shootThroughWalls
+	local originCF = wallBypass
+		and CFrame.new(targetRoot.Position - (targetRoot.CFrame.LookVector * 1.5))
+		or Workspace.CurrentCamera.CFrame
+
+	return originCF, CFrame.new(predictedPos)
+end
+
+local function FindGunFireRemote(gun)
+	if gun then
+		for _, d in ipairs(gun:GetDescendants()) do
+			if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+				return d
+			end
+		end
+	end
+	local rem = ReplicatedStorage:FindFirstChild("Remotes")
+	local gp = rem and rem:FindFirstChild("Gameplay")
+	if gp then
+		return gp:FindFirstChild("ShootGun") or gp:FindFirstChild("GunHit") or gp:FindFirstChild("Shoot")
+	end
+	return nil
+end
+
+local lastShot = 0
+local function ShootMurderer(forceWallBypass)
+	if not IsLocalPlayerAlive() then return false end
+	if tick() - lastShot < 0.35 then return false end
+
+	local gun = GetEquippedTool("Gun") or HasAnyTool("Gun")
+	if not gun then return false end
+
+	local originCF, targetCF = GetMurdererAimCFrame(forceWallBypass)
+	if not originCF or not targetCF then return false end
+
+	local remote = FindGunFireRemote(gun)
+	if not remote then return false end
+
+	lastShot = tick()
+	pcall(function()
+		if remote:IsA("RemoteEvent") then
+			remote:FireServer(originCF, targetCF)
+		elseif remote:IsA("RemoteFunction") then
+			remote:InvokeServer(originCF, targetCF)
+		end
+	end)
+	return true
+end
+
+local function HookEquippedGunManualShot(tool)
+	if not tool or not tool:IsA("Tool") then return end
+	if not tool.Name:lower():find("gun") then return end
+
+	Keep(tool.Activated:Connect(function()
+		if not IsLocalPlayerAlive() then return end
+		if State.silentAim or State.shootThroughWalls then
+			ShootMurderer(State.shootThroughWalls)
+		end
+	end))
+end
+
+Keep(LP.CharacterAdded:Connect(function(char)
+	for _, child in ipairs(char:GetChildren()) do
+		if child:IsA("Tool") then HookEquippedGunManualShot(child) end
+	end
+	Keep(char.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then HookEquippedGunManualShot(child) end
+	end))
+end))
+
+if LP.Character then
+	for _, child in ipairs(LP.Character:GetChildren()) do
+		if child:IsA("Tool") then HookEquippedGunManualShot(child) end
+	end
+	Keep(LP.Character.ChildAdded:Connect(function(child)
+		if child:IsA("Tool") then HookEquippedGunManualShot(child) end
+	end))
+end
+
+local CachedGunDrop = nil
+local lastGunScan = 0
+local function GetGunDropPart()
+	if CachedGunDrop and CachedGunDrop.Parent and CachedGunDrop:IsA("BasePart") then
+		return CachedGunDrop
+	end
+	if tick() - lastGunScan < 1.0 then
+		return nil
+	end
+	lastGunScan = tick()
+	CachedGunDrop = nil
+
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if obj.Name == "GunDrop" and obj:IsA("BasePart") then
+			CachedGunDrop = obj
+			return obj
+		end
+		local sub = obj:FindFirstChild("GunDrop")
+		if sub and sub:IsA("BasePart") then
+			CachedGunDrop = sub
+			return sub
+		end
+	end
+	return nil
+end
+
+local function GrabDroppedGun()
+	if not IsLocalPlayerAlive() then return false end
+	local char = LP.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp or HasAnyTool("Gun") then return HasAnyTool("Gun") ~= nil end
+
+	local drop = GetGunDropPart()
+	if drop and drop:IsA("BasePart") then
+		local oldCF = hrp.CFrame
+		hrp.CFrame = drop.CFrame + Vector3.new(0, 1.5, 0)
+		TouchParts(hrp, drop)
+		local deadline = tick() + 0.35
+		while tick() < deadline and hrp.Parent and IsLocalPlayerAlive() and not HasAnyTool("Gun") do
+			TouchParts(hrp, drop)
+			task.wait(0.05)
+		end
+		if hrp.Parent and IsLocalPlayerAlive() then
+			hrp.CFrame = oldCF
+		end
+		return HasAnyTool("Gun") ~= nil
+	end
+	return false
+end
+
+local stealingGun = false
+local stolenThisRound = false
+local wasRoundActiveLastTick = false
+
+local function StealGunFromSheriff()
+	if not IsLocalPlayerAlive() or not IsRoundActive() then return end
+	if stealingGun or stolenThisRound or HasAnyTool("Gun") then return end
+	stealingGun = true
+
+	pcall(function()
+		if GrabDroppedGun() or HasAnyTool("Gun") then
+			stolenThisRound = true
+			return
+		end
+
+		SyncRolesOnce(true)
+		task.wait(0.1)
+		local sheriff = FindSheriff()
+		if sheriff and IsLocalPlayerAlive() and IsRoundActive() then
+			ResetPlayerV4(sheriff)
+			CachedGunDrop = nil
+
+			local grabDeadline = tick() + 1.4
+			while tick() < grabDeadline and IsLocalPlayerAlive() and IsRoundActive() and not HasAnyTool("Gun") do
+				if GrabDroppedGun() or HasAnyTool("Gun") then
+					stolenThisRound = true
+					break
+				end
+				task.wait(0.08)
+			end
+		end
+
+		if HasAnyTool("Gun") then
+			stolenThisRound = true
+		end
+	end)
+
+	stealingGun = false
+end
+
+--==================================================--
+-- MURDERER: KNIFE AIMBOT, THROW & KILL ALL
+--==================================================--
+local function GetNearestTarget()
+	local char = LP.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return nil end
+
+	local best, bestDist = nil, 250
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and IsPlayerAlive(p) then
+			local root = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+			if root then
+				local dist = (root.Position - hrp.Position).Magnitude
+				if dist < bestDist then
+					bestDist = dist
+					best = p
+				end
+			end
+		end
+	end
+	return best, bestDist
+end
+
+local function ThrowKnifeAtTarget(throughWalls)
+	if not IsLocalPlayerAlive() then return end
+	local knife = GetEquippedTool("Knife") or HasAnyTool("Knife")
+	if not knife then return end
+	local target = GetNearestTarget()
+	if not target or not target.Character then return end
+	local root = target.Character:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local events = knife:FindFirstChild("Events")
+	local throwRemote = events and events:FindFirstChild("KnifeThrown")
+	local handle = knife:FindFirstChild("Handle")
+	if not throwRemote or not handle then return end
+
+	local targetPos = root.Position + (root.AssemblyLinearVelocity * GetPingSeconds() * 2.2)
+	local originCF = throughWalls and CFrame.new(root.Position - root.CFrame.LookVector) or handle.CFrame
+	pcall(function()
+		throwRemote:FireServer(originCF, CFrame.new(targetPos))
+	end)
+end
+
+local function KnifeKillAll()
+	if not IsLocalPlayerAlive() then return end
+	local knife = GetEquippedTool("Knife") or HasAnyTool("Knife")
+	if not knife then return end
+	local events = knife:FindFirstChild("Events")
+	local touchRemote = events and events:FindFirstChild("HandleTouched")
+	if not touchRemote then return end
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and p.Character then
+			local torso = p.Character:FindFirstChild("UpperTorso") or p.Character:FindFirstChild("Torso")
+			if torso then
+				pcall(function() touchRemote:FireServer(torso) end)
+			end
+		end
+	end
+end
+
+task.spawn(function()
+	pcall(function()
+		local cs = ReplicatedStorage:FindFirstChild("ClientServices")
+		local ws = cs and require(cs:FindFirstChild("WeaponService"))
+		if ws and type(ws.GetMouseTargetCFrame) == "function" then
+			local oldGetMouse = ws.GetMouseTargetCFrame
+			ws.GetMouseTargetCFrame = function(self, ...)
+				if State.knifeAimbot and IsLocalPlayerAlive() then
+					local target = GetNearestTarget()
+					local root = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+					if root then
+						local pred = root.Position + (root.AssemblyLinearVelocity * GetPingSeconds() * 2)
+						return CFrame.new(pred)
+					end
+				end
+				return oldGetMouse(self, ...)
+			end
+		end
+	end)
+end)
+
+--==================================================--
+-- CRISP FILL-ONLY ESP + StepTracersOnly (NO OUTLINE)
+--==================================================--
+local DeadGreyColor = Color3.fromRGB(148, 152, 160)
+local GunDropColor = Color3.fromRGB(255, 216, 60)
+
+local EspFolder = Instance.new("Folder")
+EspFolder.Name = "AW_ESP"
+EspFolder.Parent = GuiRoot
+
+local TracerGui = Instance.new("ScreenGui")
+TracerGui.Name = "AW_Tracers"
+TracerGui.ResetOnSpawn = false
+TracerGui.DisplayOrder = 99990
+TracerGui.IgnoreGuiInset = true
+TracerGui.Parent = PlayerGui
+
+local HasDrawingApi = (type(Drawing) == "table" and type(Drawing.new) == "function")
+local DrawingLines = {}
+local UiLineFrames = {}
+
+local EspEntries = {}
+local lastEspUpdate = 0
+
+local function IsRoleEnabled(label)
+	local low = tostring(label):lower()
+	if low == "dead" then return State.espDead ~= false end
+	if low == "murderer" then return State.espMurderer ~= false end
+	if low == "sheriff" then return State.espSheriff ~= false end
+	if low == "hero" then return State.espHero ~= false end
+	return State.espInnocent ~= false
+end
+
+local function GetPlayerStatusAndColor(plr, roundActive)
+	if not IsPlayerAlive(plr) or IsPlayerInLobby(plr, roundActive) then
+		return "Dead", DeadGreyColor
+	end
+	local role = GetRole(plr)
+	if role == "Murderer" then
+		return "Murderer", Color3.fromRGB(255, 72, 92)
+	elseif role == "Sheriff" then
+		return "Sheriff", Color3.fromRGB(78, 172, 255)
+	elseif role == "Hero" then
+		return "Hero", Color3.fromRGB(255, 192, 74)
+	end
+	return "Innocent", Color3.fromRGB(82, 224, 138)
+end
+
+local function ClearTracers()
+	for id, line in pairs(DrawingLines) do
+		pcall(function() line:Remove() end)
+		DrawingLines[id] = nil
+	end
+	for id, frame in pairs(UiLineFrames) do
+		pcall(function() frame:Destroy() end)
+		UiLineFrames[id] = nil
+	end
+end
+
+local function SetTracerLine(id, active, fromVec2, toVec2, color)
+	if not active then
+		if DrawingLines[id] then
+			pcall(function() DrawingLines[id].Visible = false end)
+		end
+		if UiLineFrames[id] then
+			pcall(function() UiLineFrames[id].Visible = false end)
+		end
+		return
+	end
+
+	if HasDrawingApi then
+		local line = DrawingLines[id]
+		if not line then
+			local ok, created = pcall(function() return Drawing.new("Line") end)
+			if ok and created then
+				created.Thickness = 2.2
+				created.Transparency = 0.88
+				line = created
+				DrawingLines[id] = line
+			end
+		end
+		if line then
+			line.Thickness = 2.2
+			line.From = fromVec2
+			line.To = toVec2
+			line.Color = color
+			line.Visible = true
+			return
+		end
+	end
+
+	local frame = UiLineFrames[id]
+	if not frame then
+		frame = Instance.new("Frame")
+		frame.Name = "Line_" .. id
+		frame.AnchorPoint = Vector2.new(0.5, 0.5)
+		frame.BorderSizePixel = 0
+		frame.BackgroundTransparency = 0.12
+		frame.Parent = TracerGui
+		UiLineFrames[id] = frame
+	end
+
+	local diff = toVec2 - fromVec2
+	local dist = diff.Magnitude
+	if dist < 2 then
+		frame.Visible = false
+		return
+	end
+
+	frame.Visible = true
+	frame.Size = UDim2.fromOffset(dist, 2)
+	frame.Position = UDim2.fromOffset((fromVec2.X + toVec2.X) * 0.5, (fromVec2.Y + toVec2.Y) * 0.5)
+	frame.Rotation = math.deg(math.atan2(diff.Y, diff.X))
+	frame.BackgroundColor3 = color
+end
+
+local function GetLocalBodyOrigin2D(cam, viewport)
+	local fallback = Vector2.new(viewport.X * 0.5, viewport.Y * 0.5)
+	local char = LP.Character
+	if not char or not cam then return fallback end
+
+	local bodyPart = char:FindFirstChild("HumanoidRootPart")
+		or char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+		or char:FindFirstChild("Head")
+	if not bodyPart or not bodyPart:IsA("BasePart") then
+		return fallback
+	end
+
+	local screenPos, onScreen = cam:WorldToViewportPoint(bodyPart.Position)
+	local v2 = Vector2.new(screenPos.X, screenPos.Y)
+	if onScreen and screenPos.Z > 0 then
+		return Vector2.new(
+			math.clamp(v2.X, 0, viewport.X),
+			math.clamp(v2.Y, 0, viewport.Y)
+		)
+	end
+
+	local center = fallback
+	local dir = v2 - center
+	if dir.Magnitude > 0.001 then
+		dir = -dir.Unit
+		return Vector2.new(
+			math.clamp(center.X + dir.X * (viewport.X * 0.45), 12, viewport.X - 12),
+			math.clamp(center.Y + dir.Y * (viewport.Y * 0.45), 12, viewport.Y - 12)
+		)
+	end
+	return fallback
+end
+
+local function StepTracersOnly()
+	local roundActive = IsRoundActive()
+	if not State.espEnabled or not State.espTracers then
+		for id in pairs(DrawingLines) do SetTracerLine(id, false) end
+		for id in pairs(UiLineFrames) do SetTracerLine(id, false) end
+		return
+	end
+
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local viewport = cam.ViewportSize
+	local bodyOrigin2D = GetLocalBodyOrigin2D(cam, viewport)
+	local maxDist = State.espMaxDistance or 2000
+	local myHrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	local activeTracerIds = {}
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and p.Character then
+			local targetBody = p.Character:FindFirstChild("HumanoidRootPart")
+				or p.Character:FindFirstChild("UpperTorso")
+				or p.Character:FindFirstChild("Torso")
+			if targetBody then
+				local statusLabel, color = GetPlayerStatusAndColor(p, roundActive)
+				if statusLabel and IsRoleEnabled(statusLabel) then
+					local worldDist = myHrp and (targetBody.Position - myHrp.Position).Magnitude or 0
+					if worldDist <= maxDist then
+						local screenPos, onScreen = cam:WorldToViewportPoint(targetBody.Position)
+						if onScreen and screenPos.Z > 0 then
+							local tId = "TR_PLR_" .. p.UserId
+							activeTracerIds[tId] = true
+							SetTracerLine(tId, true, bodyOrigin2D, Vector2.new(screenPos.X, screenPos.Y), color)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	if roundActive and State.espGunDrop then
+		local drop = GetGunDropPart()
+		if drop then
+			local worldDist = myHrp and (drop.Position - myHrp.Position).Magnitude or 0
+			if worldDist <= maxDist then
+				local screenPos, onScreen = cam:WorldToViewportPoint(drop.Position)
+				if onScreen and screenPos.Z > 0 then
+					local tId = "TR_GUN"
+					activeTracerIds[tId] = true
+					SetTracerLine(tId, true, bodyOrigin2D, Vector2.new(screenPos.X, screenPos.Y), GunDropColor)
+				end
+			end
+		end
+	end
+
+	for id in pairs(DrawingLines) do
+		if not activeTracerIds[id] then SetTracerLine(id, false) end
+	end
+	for id in pairs(UiLineFrames) do
+		if not activeTracerIds[id] then SetTracerLine(id, false) end
+	end
+end
+
+local function DestroyEspEntry(plr)
+	local entry = EspEntries[plr]
+	if not entry then return end
+	pcall(function()
+		if entry.hl then entry.hl:Destroy() end
+		if entry.bb then entry.bb:Destroy() end
+	end)
+	EspEntries[plr] = nil
+end
+
+local function ClearESP()
+	for plr in pairs(EspEntries) do
+		DestroyEspEntry(plr)
+	end
+	for _, c in ipairs(EspFolder:GetChildren()) do
+		pcall(function() c:Destroy() end)
+	end
+	ClearTracers()
+end
+
+-- Fill highlight only, outline removed
+local function ApplyFillOnlyHighlightStyle(hl, col, isGun)
+	if not hl then return end
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.FillColor = col
+	hl.OutlineColor = col
+	hl.OutlineTransparency = 1
+	if State.espFill then
+		hl.FillTransparency = isGun and 0.68 or 0.76
+	else
+		hl.FillTransparency = 1
+	end
+end
+
+local function EnsureEspEntry(plr, char, head)
+	local entry = EspEntries[plr]
+	local needHighlight = State.espHighlight == true
+	if entry then
+		local bbBad = (not entry.bb or not entry.bb.Parent)
+		local hlBad = needHighlight and (not entry.hl or not entry.hl.Parent)
+		local hlUnwanted = (not needHighlight and entry.hl ~= nil)
+		if bbBad or hlBad or hlUnwanted then
+			DestroyEspEntry(plr)
+			entry = nil
+		end
+	end
+
+	if not entry then
+		local hl = nil
+		if needHighlight then
+			hl = Instance.new("Highlight")
+			hl.Name = "HL_" .. plr.UserId
+			hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+			hl.OutlineTransparency = 1
+			hl.Parent = EspFolder
+		end
+
+		local bb = Instance.new("BillboardGui")
+		bb.Name = "BB_" .. plr.UserId
+		bb.Size = UDim2.fromOffset(180, 28)
+		bb.StudsOffset = Vector3.new(0, 2.6, 0)
+		bb.AlwaysOnTop = true
+		bb.MaxDistance = State.espMaxDistance or 2000
+		bb.Parent = EspFolder
+
+		local tx = Instance.new("TextLabel")
+		tx.Name = "Txt"
+		tx.Size = UDim2.fromScale(1, 1)
+		tx.BackgroundTransparency = 1
+		tx.Font = Enum.Font.GothamBold
+		tx.TextSize = State.espTextSize or 13
+		tx.TextColor3 = Color3.new(1, 1, 1)
+		tx.TextStrokeColor3 = Color3.fromRGB(10, 10, 14)
+		tx.TextStrokeTransparency = 0.25
+		tx.Parent = bb
+
+		entry = { hl = hl, bb = bb, tx = tx }
+		EspEntries[plr] = entry
+	end
+
+	if entry.hl and entry.hl.Adornee ~= char then
+		entry.hl.Adornee = char
+	end
+	if entry.bb and entry.bb.Adornee ~= head then
+		entry.bb.Adornee = head
+	end
+	return entry
+end
+
+local function UpdateESP(force)
+	if not State.espEnabled then
+		ClearESP()
+		return
+	end
+
+	if not State.espTracers then
+		ClearTracers()
+	end
+
+	local now = tick()
+	if not force and (now - lastEspUpdate) < 0.65 then
+		return
+	end
+	lastEspUpdate = now
+
+	local roundActive = IsRoundActive()
+	if roundActive then
+		SyncRolesOnce(false)
+	end
+
+	local myChar = LP.Character
+	local myHrp = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	local activePlayers = {}
+	local showTag = State.espShowName or State.espShowRole or State.espShowDistance
+	local maxDist = State.espMaxDistance or 2000
+	local txtSize = State.espTextSize or 13
+
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP then
+			local ch = p.Character
+			local hrp = ch and (ch:FindFirstChild("HumanoidRootPart") or ch:FindFirstChild("UpperTorso") or ch:FindFirstChild("Torso"))
+			if ch and hrp then
+				local statusLabel, col = GetPlayerStatusAndColor(p, roundActive)
+				if statusLabel and IsRoleEnabled(statusLabel) then
+					activePlayers[p] = true
+					local hd = ch:FindFirstChild("Head") or hrp
+					local entry = EnsureEspEntry(p, ch, hd)
+
+					if entry.hl then
+						ApplyFillOnlyHighlightStyle(entry.hl, col, false)
+					end
+
+					if entry.bb and entry.tx then
+						entry.bb.Enabled = showTag
+						entry.bb.MaxDistance = maxDist
+						if showTag then
+							local parts = {}
+							if State.espShowName then
+								table.insert(parts, p.Name)
+							end
+							if State.espShowRole then
+								table.insert(parts, "[" .. statusLabel .. "]")
+							end
+							if State.espShowDistance then
+								local dist = myHrp and math.floor((hrp.Position - myHrp.Position).Magnitude) or 0
+								table.insert(parts, tostring(dist) .. "m")
+							end
+							entry.tx.Text = table.concat(parts, " ")
+							entry.tx.TextColor3 = col
+							entry.tx.TextSize = txtSize
+						end
+					end
+				else
+					DestroyEspEntry(p)
+				end
+			else
+				DestroyEspEntry(p)
+			end
+		end
+	end
+
+	for plr in pairs(EspEntries) do
+		if not activePlayers[plr] or not plr.Parent then
+			DestroyEspEntry(plr)
+		end
+	end
+
+	local drop = (State.espGunDrop and roundActive) and GetGunDropPart() or nil
+	local gunHl = EspFolder:FindFirstChild("GunDrop_HL")
+	local gunBb = EspFolder:FindFirstChild("GunDrop_BB")
+	if drop and drop:IsA("BasePart") then
+		if State.espHighlight then
+			if not gunHl then
+				gunHl = Instance.new("Highlight")
+				gunHl.Name = "GunDrop_HL"
+				gunHl.OutlineTransparency = 1
+				gunHl.Parent = EspFolder
+			end
+			gunHl.Adornee = drop
+			ApplyFillOnlyHighlightStyle(gunHl, GunDropColor, true)
+		elseif gunHl then
+			gunHl:Destroy()
+		end
+
+		if State.espShowName or State.espShowDistance then
+			if not gunBb then
+				gunBb = Instance.new("BillboardGui")
+				gunBb.Name = "GunDrop_BB"
+				gunBb.Size = UDim2.fromOffset(150, 24)
+				gunBb.StudsOffset = Vector3.new(0, 1.5, 0)
+				gunBb.AlwaysOnTop = true
+				gunBb.MaxDistance = maxDist
+				gunBb.Parent = EspFolder
+
+				local gl = Instance.new("TextLabel")
+				gl.Name = "Txt"
+				gl.Size = UDim2.fromScale(1, 1)
+				gl.BackgroundTransparency = 1
+				gl.Font = Enum.Font.GothamBold
+				gl.TextSize = txtSize
+				gl.TextStrokeColor3 = Color3.fromRGB(10, 10, 14)
+				gl.TextStrokeTransparency = 0.25
+				gl.Parent = gunBb
+			end
+			gunBb.Adornee = drop
+			gunBb.Enabled = true
+			local d = myHrp and math.floor((drop.Position - myHrp.Position).Magnitude) or 0
+			local gParts = {}
+			if State.espShowName then table.insert(gParts, "GunDrop") end
+			if State.espShowDistance then table.insert(gParts, tostring(d) .. "m") end
+			gunBb.Txt.TextColor3 = GunDropColor
+			gunBb.Txt.Text = table.concat(gParts, " ")
+		elseif gunBb then
+			gunBb.Enabled = false
+		end
+	else
+		if gunHl then gunHl:Destroy() end
+		if gunBb then gunBb:Destroy() end
+	end
+
+	StepTracersOnly()
+end
+
+Keep(RunService.RenderStepped:Connect(function()
+	if _G.FreeStuffActive ~= false then
+		StepTracersOnly()
+	end
+end))
+
+--==================================================--
+-- LOW-LAG RECHECK & ROUND-GATED LOOP
+--==================================================--
+task.spawn(function()
+	while _G.FreeStuffActive ~= false do
+		task.wait(0.65)
+		local roundActive = IsRoundActive()
+
+		if roundActive and not wasRoundActiveLastTick then
+			stolenThisRound = false
+			table.clear(RoleCacheByUserId)
+			SyncRolesOnce(true)
+			if State.espEnabled then pcall(function() UpdateESP(true) end) end
+		elseif not roundActive and wasRoundActiveLastTick then
+			stolenThisRound = false
+			table.clear(RoleCacheByUserId)
+			CachedMap = nil
+			if State.espEnabled then pcall(function() UpdateESP(true) end) end
+		end
+		wasRoundActiveLastTick = roundActive
+
+		if State.espEnabled then
+			pcall(function() UpdateESP(false) end)
+		end
+
+		if not roundActive then
+			continue
+		end
+
+		if IsLocalPlayerAlive() then
+			if State.autoShoot and HasAnyTool("Gun") then
+				pcall(function() ShootMurderer(State.shootThroughWalls) end)
+			end
+
+			if State.autoStealGun and not HasAnyTool("Gun") and not stealingGun and not stolenThisRound then
+				task.spawn(StealGunFromSheriff)
+			elseif State.autoGrabGun and not HasAnyTool("Gun") then
+				pcall(GrabDroppedGun)
+			end
+
+			if State.autoResetMurd then
+				local murd = FindMurderer()
+				if murd then pcall(function() ResetPlayerV4(murd) end) end
+			end
+
+			if State.autoResetSheriff then
+				local sh = FindSheriff()
+				if sh then pcall(function() ResetPlayerV4(sh) end) end
+			end
+
+			if State.autoResetTarget then
+				local tgt = FindTargetByFirstThreeWords(State.targetQuery)
+				if tgt then pcall(function() ResetPlayerV4(tgt) end) end
+			end
+
+			if (State.knifeAutoThrow or State.knifeWallThrow) and HasAnyTool("Knife") then
+				local _, dist = GetNearestTarget()
+				if dist and dist <= 85 then
+					pcall(function() ThrowKnifeAtTarget(State.knifeWallThrow) end)
+					task.wait(1.3)
+				end
+			end
+
+			if State.autoStab and HasAnyTool("Knife") then
+				local knife = GetEquippedTool("Knife") or HasAnyTool("Knife")
+				local ev = knife and knife:FindFirstChild("Events")
+				local stab = ev and ev:FindFirstChild("KnifeStabbed")
+				if stab then pcall(function() stab:FireServer() end) end
+			end
+		end
+	end
+end)
+
+Keep(RunService.Stepped:Connect(function()
+	local char = LP.Character
+	if not char then return end
+	if State.noclip then
+		for _, part in ipairs(char:GetChildren()) do
+			if part:IsA("BasePart") then
+				part.CanCollide = false
+			end
+		end
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum and State.speedEnabled and hum.WalkSpeed ~= State.walkSpeed and IsLocalPlayerAlive() then
+		hum.WalkSpeed = State.walkSpeed
+	end
+end))
+
+Keep(LP.Idled:Connect(function()
+	if State.antiAfk then
+		local vu = game:GetService("VirtualUser")
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new())
+	end
+end))
+
+--==================================================--
+-- FREE?? [BETA] SIDEBAR UI + SMOOTH DRAGGING
+--==================================================--
+_G.FreeStuffActive = true
+
+local Theme = {
+	SidebarBg = Color3.fromRGB(16, 17, 20),
+	PanelBg = Color3.fromRGB(19, 20, 24),
+	RowBg = Color3.fromRGB(27, 29, 34),
+	RowHover = Color3.fromRGB(33, 36, 42),
+	Border = Color3.fromRGB(39, 42, 49),
+	PillOff = Color3.fromRGB(58, 61, 68),
+	PillOn = Color3.fromRGB(220, 224, 232),
+	KnobOff = Color3.fromRGB(130, 134, 142),
+	KnobOn = Color3.fromRGB(18, 19, 23),
+	Text = Color3.fromRGB(235, 238, 244),
+	SubText = Color3.fromRGB(136, 141, 152),
+	Accent = Color3.fromRGB(220, 224, 232),
+}
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "FreeBeta_SidebarUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.DisplayOrder = 999999
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.Parent = PlayerGui
+
+local FloatLayer = Instance.new("Frame")
+FloatLayer.Name = "FloatingShortcuts"
+FloatLayer.Size = UDim2.fromScale(1, 1)
+FloatLayer.BackgroundTransparency = 1
+FloatLayer.Visible = State.showPins
+FloatLayer.Parent = ScreenGui
+
+local function MakeSmoothDraggable(dragHandle, targetFrame, onClick, dragThreshold)
+	local dragging = false
+	local moved = false
+	local activeInput = nil
+	local originPointer = Vector2.zero
+	local startPos = targetFrame.Position
+	local threshold = dragThreshold or 8
+
+	Keep(dragHandle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if activeInput ~= nil then return end
+			dragging = true
+			moved = false
+			activeInput = input
+			originPointer = input.Position
+			startPos = targetFrame.Position
+		end
+	end))
+
+	Keep(UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == activeInput then
+			local delta = input.Position - originPointer
+			if not moved and delta.Magnitude > threshold then
+				moved = true
+			end
+			if moved then
+				targetFrame.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end
+	end))
+
+	Keep(UserInputService.InputEnded:Connect(function(input)
+		if input == activeInput then
+			local wasMoved = moved
+			dragging = false
+			moved = false
+			activeInput = nil
+			if not wasMoved and onClick then
+				onClick()
+			end
+		end
+	end))
+end
+
+local function StripAutoPrefix(label)
+	local cleaned = tostring(label or ""):gsub("^[Aa][Uu][Tt][Oo]%s+", "")
+	cleaned = cleaned:gsub("%s+[Aa][Uu][Tt][Oo]%s+", " ")
+	cleaned = cleaned:gsub("^%s+", ""):gsub("%s+$", "")
+	return cleaned ~= "" and cleaned or tostring(label)
+end
+
+local ReopenBtn = Instance.new("TextButton")
+ReopenBtn.Name = "ReopenHandle"
+ReopenBtn.Size = UDim2.fromOffset(102, 40)
+ReopenBtn.Position = UDim2.new(0, 14, 0.45, 0)
+ReopenBtn.BackgroundColor3 = Theme.SidebarBg
+ReopenBtn.Text = "Open UI"
+ReopenBtn.TextColor3 = Theme.Text
+ReopenBtn.Font = Enum.Font.GothamBold
+ReopenBtn.TextSize = 12
+ReopenBtn.Visible = false
+ReopenBtn.AutoButtonColor = false
+ReopenBtn.Parent = ScreenGui
+Instance.new("UICorner", ReopenBtn).CornerRadius = UDim.new(0, 10)
+local reopenStroke = Instance.new("UIStroke", ReopenBtn)
+reopenStroke.Color = Theme.Border
+reopenStroke.Thickness = 1.2
+
+local Window = Instance.new("Frame")
+Window.Name = "SidebarWindow"
+Window.AnchorPoint = Vector2.new(0.5, 0.5)
+Window.Position = UDim2.fromScale(0.5, 0.5)
+Window.Size = UDim2.fromOffset(500, 310)
+Window.BackgroundColor3 = Theme.PanelBg
+Window.ClipsDescendants = true
+Window.Parent = ScreenGui
+Instance.new("UICorner", Window).CornerRadius = UDim.new(0, 10)
+local winStroke = Instance.new("UIStroke", Window)
+winStroke.Color = Theme.Border
+winStroke.Thickness = 1
+
+local Sidebar = Instance.new("Frame")
+Sidebar.Name = "Sidebar"
+Sidebar.Size = UDim2.new(0, 168, 1, 0)
+Sidebar.Position = UDim2.fromOffset(0, 0)
+Sidebar.BackgroundColor3 = Theme.SidebarBg
+Sidebar.BorderSizePixel = 0
+Sidebar.Parent = Window
+
+local SideDivider = Instance.new("Frame")
+SideDivider.Size = UDim2.new(0, 1, 1, 0)
+SideDivider.Position = UDim2.new(0, 168, 0, 0)
+SideDivider.BackgroundColor3 = Theme.Border
+SideDivider.BorderSizePixel = 0
+SideDivider.Parent = Window
+
+local BrandTitle = Instance.new("TextLabel")
+BrandTitle.Size = UDim2.new(1, -24, 0, 20)
+BrandTitle.Position = UDim2.fromOffset(14, 14)
+BrandTitle.BackgroundTransparency = 1
+BrandTitle.Text = "Free?? [BETA]"
+BrandTitle.TextColor3 = Theme.Text
+BrandTitle.Font = Enum.Font.GothamBold
+BrandTitle.TextSize = 14.5
+BrandTitle.TextXAlignment = Enum.TextXAlignment.Left
+BrandTitle.Parent = Sidebar
+
+local BrandSub = Instance.new("TextLabel")
+BrandSub.Size = UDim2.new(1, -24, 0, 16)
+BrandSub.Position = UDim2.fromOffset(14, 33)
+BrandSub.BackgroundTransparency = 1
+BrandSub.Text = "mobile • mm2"
+BrandSub.TextColor3 = Theme.SubText
+BrandSub.Font = Enum.Font.Gotham
+BrandSub.TextSize = 11
+BrandSub.TextXAlignment = Enum.TextXAlignment.Left
+BrandSub.Parent = Sidebar
+
+local NavList = Instance.new("ScrollingFrame")
+NavList.Size = UDim2.new(1, -12, 1, -112)
+NavList.Position = UDim2.fromOffset(6, 58)
+NavList.BackgroundTransparency = 1
+NavList.ScrollBarThickness = 2
+NavList.ScrollBarImageColor3 = Theme.Border
+NavList.CanvasSize = UDim2.new(0, 0, 0, 0)
+NavList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+NavList.Parent = Sidebar
+
+local navLayout = Instance.new("UIListLayout", NavList)
+navLayout.SortOrder = Enum.SortOrder.LayoutOrder
+navLayout.Padding = UDim.new(0, 4)
+
+local ProfileBar = Instance.new("Frame")
+ProfileBar.Size = UDim2.new(1, 0, 0, 46)
+ProfileBar.Position = UDim2.new(0, 0, 1, -46)
+ProfileBar.BackgroundColor3 = Theme.SidebarBg
+ProfileBar.BorderSizePixel = 0
+ProfileBar.Parent = Sidebar
+
+local ProfileTopLine = Instance.new("Frame")
+ProfileTopLine.Size = UDim2.new(1, 0, 0, 1)
+ProfileTopLine.Position = UDim2.fromOffset(0, 0)
+ProfileTopLine.BackgroundColor3 = Theme.Border
+ProfileTopLine.BorderSizePixel = 0
+ProfileTopLine.Parent = ProfileBar
+
+local AvatarImg = Instance.new("ImageLabel")
+AvatarImg.Size = UDim2.fromOffset(28, 28)
+AvatarImg.Position = UDim2.new(0, 12, 0.5, -14)
+AvatarImg.BackgroundColor3 = Theme.RowBg
+AvatarImg.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(LP.UserId) .. "&w=150&h=150"
+AvatarImg.Parent = ProfileBar
+Instance.new("UICorner", AvatarImg).CornerRadius = UDim.new(1, 0)
+
+local PlrDisplay = Instance.new("TextLabel")
+PlrDisplay.Size = UDim2.new(1, -50, 0, 14)
+PlrDisplay.Position = UDim2.fromOffset(46, 9)
+PlrDisplay.BackgroundTransparency = 1
+PlrDisplay.Text = LP.DisplayName
+PlrDisplay.TextColor3 = Theme.Text
+PlrDisplay.Font = Enum.Font.GothamMedium
+PlrDisplay.TextSize = 11
+PlrDisplay.TextTruncate = Enum.TextTruncate.AtEnd
+PlrDisplay.TextXAlignment = Enum.TextXAlignment.Left
+PlrDisplay.Parent = ProfileBar
+
+local PlrHandle = Instance.new("TextLabel")
+PlrHandle.Size = UDim2.new(1, -50, 0, 13)
+PlrHandle.Position = UDim2.fromOffset(46, 23)
+PlrHandle.BackgroundTransparency = 1
+PlrHandle.Text = "@" .. LP.Name
+PlrHandle.TextColor3 = Theme.SubText
+PlrHandle.Font = Enum.Font.Gotham
+PlrHandle.TextSize = 10
+PlrHandle.TextTruncate = Enum.TextTruncate.AtEnd
+PlrHandle.TextXAlignment = Enum.TextXAlignment.Left
+PlrHandle.Parent = ProfileBar
+
+local RightArea = Instance.new("Frame")
+RightArea.Size = UDim2.new(1, -169, 1, 0)
+RightArea.Position = UDim2.fromOffset(169, 0)
+RightArea.BackgroundTransparency = 1
+RightArea.Parent = Window
+
+local TopBar = Instance.new("Frame")
+TopBar.Size = UDim2.new(1, 0, 0, 44)
+TopBar.Position = UDim2.fromOffset(0, 0)
+TopBar.BackgroundTransparency = 1
+TopBar.Parent = RightArea
+
+local ActiveSectionTitle = Instance.new("TextLabel")
+ActiveSectionTitle.Size = UDim2.new(1, -110, 1, 0)
+ActiveSectionTitle.Position = UDim2.fromOffset(16, 0)
+ActiveSectionTitle.BackgroundTransparency = 1
+ActiveSectionTitle.Text = "Main"
+ActiveSectionTitle.TextColor3 = Theme.Text
+ActiveSectionTitle.Font = Enum.Font.GothamMedium
+ActiveSectionTitle.TextSize = 13.5
+ActiveSectionTitle.TextXAlignment = Enum.TextXAlignment.Left
+ActiveSectionTitle.Parent = TopBar
+
+local CollapseBtn = Instance.new("TextButton")
+CollapseBtn.Size = UDim2.fromOffset(72, 30)
+CollapseBtn.Position = UDim2.new(1, -82, 0.5, -15)
+CollapseBtn.BackgroundColor3 = Theme.RowBg
+CollapseBtn.Text = "Hide"
+CollapseBtn.TextColor3 = Theme.Text
+CollapseBtn.Font = Enum.Font.GothamBold
+CollapseBtn.TextSize = 11.5
+CollapseBtn.Parent = TopBar
+Instance.new("UICorner", CollapseBtn).CornerRadius = UDim.new(0, 8)
+local collapseStroke = Instance.new("UIStroke", CollapseBtn)
+collapseStroke.Color = Theme.Border
+collapseStroke.Thickness = 1
+
+local TopDivider = Instance.new("Frame")
+TopDivider.Size = UDim2.new(1, 0, 0, 1)
+TopDivider.Position = UDim2.fromOffset(0, 44)
+TopDivider.BackgroundColor3 = Theme.Border
+TopDivider.BorderSizePixel = 0
+TopDivider.Parent = RightArea
+
+local PagesContainer = Instance.new("Frame")
+PagesContainer.Size = UDim2.new(1, -24, 1, -56)
+PagesContainer.Position = UDim2.fromOffset(12, 50)
+PagesContainer.BackgroundTransparency = 1
+PagesContainer.Parent = RightArea
+
+-- Smooth dragging for Main UI (via TopBar and Sidebar header area)
+MakeSmoothDraggable(TopBar, Window, nil, 6)
+MakeSmoothDraggable(Sidebar, Window, nil, 6)
+
+MakeSmoothDraggable(ReopenBtn, ReopenBtn, function()
+	ReopenBtn.Visible = false
+	Window.Visible = true
+end, 10)
+
+CollapseBtn.MouseButton1Click:Connect(function()
+	Window.Visible = false
+	ReopenBtn.Visible = true
+end)
+
+local Pages, NavButtons = {}, {}
+
+local function SelectSection(name)
+	ActiveSectionTitle.Text = name
+	for pName, page in pairs(Pages) do
+		local active = (pName == name)
+		page.Visible = active
+		local btn = NavButtons[pName]
+		if btn then
+			btn.BackgroundColor3 = active and Theme.RowBg or Theme.SidebarBg
+			btn.TextColor3 = active and Theme.Text or Theme.SubText
+		end
+	end
+end
+
+local function CreateSection(name, iconGlyph, order)
+	local navBtn = Instance.new("TextButton")
+	navBtn.Size = UDim2.new(1, 0, 0, 32)
+	navBtn.LayoutOrder = order
+	navBtn.BackgroundColor3 = Theme.SidebarBg
+	navBtn.Text = "  " .. iconGlyph .. "   " .. name
+	navBtn.TextColor3 = Theme.SubText
+	navBtn.Font = Enum.Font.GothamMedium
+	navBtn.TextSize = 12
+	navBtn.TextXAlignment = Enum.TextXAlignment.Left
+	navBtn.AutoButtonColor = false
+	navBtn.Parent = NavList
+	Instance.new("UICorner", navBtn).CornerRadius = UDim.new(0, 7)
+
+	local page = Instance.new("ScrollingFrame")
+	page.Size = UDim2.fromScale(1, 1)
+	page.BackgroundTransparency = 1
+	page.ScrollBarThickness = 2
+	page.ScrollBarImageColor3 = Theme.Border
+	page.CanvasSize = UDim2.new(0, 0, 0, 0)
+	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	page.Visible = false
+	page.Parent = PagesContainer
+
+	local list = Instance.new("UIListLayout", page)
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Padding = UDim.new(0, 6)
+
+	Pages[name] = page
+	NavButtons[name] = navBtn
+	navBtn.MouseButton1Click:Connect(function()
+		SelectSection(name)
+	end)
+	return page
+end
+
+local FloatingShortcuts, ToggleUpdaters = {}, {}
+
+local function CreateFloatingShortcut(id, rawLabel, isToggle, stateKey, callback)
+	if FloatingShortcuts[id] then
+		FloatingShortcuts[id].Button:Destroy()
+		FloatingShortcuts[id] = nil
+		return false
+	end
+
+	local buttonLabel = StripAutoPrefix(rawLabel)
+
+	local btn = Instance.new("TextButton")
+	btn.Name = "Float_" .. id
+	btn.Size = UDim2.fromOffset(118, 40)
+	btn.Position = UDim2.new(0.72, 0, 0.22 + (#FloatLayer:GetChildren() * 0.085), 0)
+	btn.BackgroundColor3 = (isToggle and State[stateKey]) and Theme.PillOn or Theme.SidebarBg
+	btn.Text = buttonLabel
+	btn.TextColor3 = (isToggle and State[stateKey]) and Theme.KnobOn or Theme.Text
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.TextTruncate = Enum.TextTruncate.AtEnd
+	btn.AutoButtonColor = false
+	btn.Parent = FloatLayer
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+	local st = Instance.new("UIStroke", btn)
+	st.Color = Theme.Border
+	st.Thickness = 1.2
+
+	FloatingShortcuts[id] = { Button = btn, Stroke = st }
+
+	MakeSmoothDraggable(btn, btn, function()
+		if isToggle then
+			State[stateKey] = not State[stateKey]
+			local on = State[stateKey]
+			btn.BackgroundColor3 = on and Theme.PillOn or Theme.SidebarBg
+			btn.TextColor3 = on and Theme.KnobOn or Theme.Text
+			if ToggleUpdaters[stateKey] then ToggleUpdaters[stateKey]() end
+			if callback then callback(on) end
+		else
+			if callback then callback() end
+		end
+	end, 10)
+
+	return true
+end
+
+local function AddFlatToggle(page, label, order, stateKey, callback, hidePin)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -4, 0, 40)
+	row.LayoutOrder = order
+	row.BackgroundColor3 = Theme.RowBg
+	row.Parent = page
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+	local rStroke = Instance.new("UIStroke", row)
+	rStroke.Color = Theme.Border
+	rStroke.Thickness = 1
+
+	local labelWidthOffset = hidePin and -66 or -104
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, labelWidthOffset, 1, 0)
+	lbl.Position = UDim2.fromOffset(14, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = label
+	lbl.TextColor3 = Theme.Text
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 12
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = row
+
+	if not hidePin then
+		local pinBtn = Instance.new("TextButton")
+		pinBtn.Size = UDim2.fromOffset(22, 22)
+		pinBtn.Position = UDim2.new(1, -80, 0.5, -11)
+		pinBtn.BackgroundColor3 = Theme.PanelBg
+		pinBtn.Text = "+"
+		pinBtn.TextColor3 = Theme.SubText
+		pinBtn.Font = Enum.Font.GothamBold
+		pinBtn.TextSize = 13
+		pinBtn.Parent = row
+		Instance.new("UICorner", pinBtn).CornerRadius = UDim.new(0, 6)
+
+		pinBtn.MouseButton1Click:Connect(function()
+			local added = CreateFloatingShortcut(stateKey, label, true, stateKey, callback)
+			pinBtn.Text = added and "✓" or "+"
+			pinBtn.TextColor3 = added and Theme.Text or Theme.SubText
+		end)
+	end
+
+	local pill = Instance.new("TextButton")
+	pill.Size = UDim2.fromOffset(42, 22)
+	pill.Position = UDim2.new(1, -50, 0.5, -11)
+	pill.BackgroundColor3 = State[stateKey] and Theme.PillOn or Theme.PillOff
+	pill.Text = ""
+	pill.AutoButtonColor = false
+	pill.Parent = row
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(16, 16)
+	knob.Position = State[stateKey] and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+	knob.BackgroundColor3 = State[stateKey] and Theme.KnobOn or Theme.KnobOff
+	knob.Parent = pill
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	local function RefreshVisual()
+		local on = State[stateKey]
+		TweenService:Create(pill, TweenInfo.new(0.15), {
+			BackgroundColor3 = on and Theme.PillOn or Theme.PillOff
+		}):Play()
+		TweenService:Create(knob, TweenInfo.new(0.15), {
+			Position = on and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8),
+			BackgroundColor3 = on and Theme.KnobOn or Theme.KnobOff
+		}):Play()
+		local fl = FloatingShortcuts[stateKey]
+		if fl and fl.Button then
+			fl.Button.BackgroundColor3 = on and Theme.PillOn or Theme.SidebarBg
+			fl.Button.TextColor3 = on and Theme.KnobOn or Theme.Text
+		end
+	end
+
+	ToggleUpdaters[stateKey] = RefreshVisual
+
+	pill.MouseButton1Click:Connect(function()
+		State[stateKey] = not State[stateKey]
+		RefreshVisual()
+		if callback then callback(State[stateKey]) end
+	end)
+end
+
+local function AddFlatAction(page, label, order, callback, hidePin)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -4, 0, 38)
+	row.LayoutOrder = order
+	row.BackgroundColor3 = Theme.RowBg
+	row.Parent = page
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+	local rStroke = Instance.new("UIStroke", row)
+	rStroke.Color = Theme.Border
+	rStroke.Thickness = 1
+
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, hidePin and -20 or -42, 1, 0)
+	btn.Position = UDim2.fromOffset(14, 0)
+	btn.BackgroundTransparency = 1
+	btn.Text = label
+	btn.TextColor3 = Theme.Text
+	btn.Font = Enum.Font.Gotham
+	btn.TextSize = 12
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.Parent = row
+	btn.MouseButton1Click:Connect(callback)
+
+	if not hidePin then
+		local pinBtn = Instance.new("TextButton")
+		pinBtn.Size = UDim2.fromOffset(22, 22)
+		pinBtn.Position = UDim2.new(1, -30, 0.5, -11)
+		pinBtn.BackgroundColor3 = Theme.PanelBg
+		pinBtn.Text = "+"
+		pinBtn.TextColor3 = Theme.SubText
+		pinBtn.Font = Enum.Font.GothamBold
+		pinBtn.TextSize = 13
+		pinBtn.Parent = row
+		Instance.new("UICorner", pinBtn).CornerRadius = UDim.new(0, 6)
+
+		pinBtn.MouseButton1Click:Connect(function()
+			local added = CreateFloatingShortcut("ACT_" .. label, label, false, nil, callback)
+			pinBtn.Text = added and "✓" or "+"
+			pinBtn.TextColor3 = added and Theme.Text or Theme.SubText
+		end)
+	end
+end
+
+local function AddFlatSpeedRow(page, order)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -4, 0, 40)
+	row.LayoutOrder = order
+	row.BackgroundColor3 = Theme.RowBg
+	row.Parent = page
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+	local rStroke = Instance.new("UIStroke", row)
+	rStroke.Color = Theme.Border
+	rStroke.Thickness = 1
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -154, 1, 0)
+	lbl.Position = UDim2.fromOffset(14, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = "WalkSpeed"
+	lbl.TextColor3 = Theme.Text
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 12
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = row
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.fromOffset(44, 24)
+	box.Position = UDim2.new(1, -130, 0.5, -12)
+	box.BackgroundColor3 = Theme.PanelBg
+	box.Text = tostring(State.walkSpeed)
+	box.TextColor3 = Theme.Text
+	box.Font = Enum.Font.GothamMedium
+	box.TextSize = 11
+	box.ClearTextOnFocus = true
+	box.Parent = row
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+
+	local function applySpeed()
+		local n = tonumber(box.Text)
+		if n then
+			n = math.clamp(n, 1, 250)
+			State.walkSpeed = n
+			box.Text = tostring(n)
+			local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+			if hum and State.speedEnabled and IsLocalPlayerAlive() then
+				hum.WalkSpeed = n
+			end
+		else
+			box.Text = tostring(State.walkSpeed)
+		end
+	end
+	box.FocusLost:Connect(applySpeed)
+
+	local pinBtn = Instance.new("TextButton")
+	pinBtn.Size = UDim2.fromOffset(22, 22)
+	pinBtn.Position = UDim2.new(1, -80, 0.5, -11)
+	pinBtn.BackgroundColor3 = Theme.PanelBg
+	pinBtn.Text = "+"
+	pinBtn.TextColor3 = Theme.SubText
+	pinBtn.Font = Enum.Font.GothamBold
+	pinBtn.TextSize = 13
+	pinBtn.Parent = row
+	Instance.new("UICorner", pinBtn).CornerRadius = UDim.new(0, 6)
+
+	local function onSpeed(on)
+		local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.WalkSpeed = on and State.walkSpeed or 16
+		end
+	end
+
+	pinBtn.MouseButton1Click:Connect(function()
+		local added = CreateFloatingShortcut("speedEnabled", "Speed", true, "speedEnabled", onSpeed)
+		pinBtn.Text = added and "✓" or "+"
+		pinBtn.TextColor3 = added and Theme.Text or Theme.SubText
+	end)
+
+	local pill = Instance.new("TextButton")
+	pill.Size = UDim2.fromOffset(42, 22)
+	pill.Position = UDim2.new(1, -50, 0.5, -11)
+	pill.BackgroundColor3 = State.speedEnabled and Theme.PillOn or Theme.PillOff
+	pill.Text = ""
+	pill.AutoButtonColor = false
+	pill.Parent = row
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(1, 0)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(16, 16)
+	knob.Position = State.speedEnabled and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8)
+	knob.BackgroundColor3 = State.speedEnabled and Theme.KnobOn or Theme.KnobOff
+	knob.Parent = pill
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	local function RefreshVisual()
+		local on = State.speedEnabled
+		TweenService:Create(pill, TweenInfo.new(0.15), {
+			BackgroundColor3 = on and Theme.PillOn or Theme.PillOff
+		}):Play()
+		TweenService:Create(knob, TweenInfo.new(0.15), {
+			Position = on and UDim2.new(1, -19, 0.5, -8) or UDim2.new(0, 3, 0.5, -8),
+			BackgroundColor3 = on and Theme.KnobOn or Theme.KnobOff
+		}):Play()
+		local fl = FloatingShortcuts["speedEnabled"]
+		if fl and fl.Button then
+			fl.Button.BackgroundColor3 = on and Theme.PillOn or Theme.SidebarBg
+			fl.Button.TextColor3 = on and Theme.KnobOn or Theme.Text
+		end
+	end
+
+	ToggleUpdaters["speedEnabled"] = RefreshVisual
+
+	pill.MouseButton1Click:Connect(function()
+		applySpeed()
+		State.speedEnabled = not State.speedEnabled
+		RefreshVisual()
+		onSpeed(State.speedEnabled)
+	end)
+end
+
+local function AddFlatTargetInput(page, order)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -4, 0, 40)
+	row.LayoutOrder = order
+	row.BackgroundColor3 = Theme.RowBg
+	row.Parent = page
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+	local rStroke = Instance.new("UIStroke", row)
+	rStroke.Color = Theme.Border
+	rStroke.Thickness = 1
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, -16, 1, -8)
+	box.Position = UDim2.fromOffset(8, 4)
+	box.BackgroundColor3 = Theme.PanelBg
+	box.PlaceholderText = "Target name (first 3 words)..."
+	box.PlaceholderColor3 = Theme.SubText
+	box.Text = ""
+	box.TextColor3 = Theme.Text
+	box.Font = Enum.Font.Gotham
+	box.TextSize = 11.5
+	box.ClearTextOnFocus = false
+	box.Parent = row
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+
+	box.Focused:Connect(function()
+		box.Text = ""
+	end)
+
+	box:GetPropertyChangedSignal("Text"):Connect(function()
+		State.targetQuery = GetFirstThreeWordsPrefix(box.Text)
+	end)
+
+	box.FocusLost:Connect(function()
+		State.targetQuery = GetFirstThreeWordsPrefix(box.Text)
+		local matched = FindTargetByFirstThreeWords(State.targetQuery)
+		if matched then
+			box.Text = matched.DisplayName
+		end
+	end)
+end
+
+--==================================================--
+-- POPULATE SIDEBAR SECTIONS
+--==================================================--
+local MainPage = CreateSection("Main", "◈", 1)
+local TargetPage = CreateSection("Target", "◎", 2)
+local RolesPage = CreateSection("Roles", "❖", 3)
+local PlayerPage = CreateSection("Player", "✦", 4)
+local MiscPage = CreateSection("Misc", "☰", 5)
+
+local function ForceEspRefresh()
+	if State.espEnabled then
+		UpdateESP(true)
+	else
+		ClearESP()
+	end
+end
+
+AddFlatToggle(MainPage, "Silent Aim", 1, "silentAim", nil)
+AddFlatToggle(MainPage, "Shoot Through Walls", 2, "shootThroughWalls", nil)
+AddFlatToggle(MainPage, "Auto Shoot Murderer", 3, "autoShoot", nil)
+AddFlatToggle(MainPage, "Auto Steal Gun", 4, "autoStealGun", function(on)
+	if on and IsLocalPlayerAlive() and IsRoundActive() then task.spawn(StealGunFromSheriff) end
+end)
+AddFlatToggle(MainPage, "Auto Grab Dropped Gun", 5, "autoGrabGun", nil)
+AddFlatAction(MainPage, "Steal Gun Now", 6, StealGunFromSheriff)
+AddFlatAction(MainPage, "Shoot Murderer Now", 7, function() ShootMurderer(false) end)
+AddFlatAction(MainPage, "Grab Gun Now", 8, GrabDroppedGun)
+AddFlatToggle(MainPage, "Knife Silent Aimbot", 9, "knifeAimbot", nil)
+AddFlatToggle(MainPage, "Auto Throw Knife", 10, "knifeAutoThrow", nil)
+AddFlatToggle(MainPage, "Auto Throw Thru Walls", 11, "knifeWallThrow", nil)
+AddFlatToggle(MainPage, "Auto Stab", 12, "autoStab", nil)
+AddFlatAction(MainPage, "Throw Knife Now", 13, function() ThrowKnifeAtTarget(false) end)
+AddFlatAction(MainPage, "Kill All Players", 14, KnifeKillAll)
+
+AddFlatTargetInput(TargetPage, 1)
+AddFlatAction(TargetPage, "Reset Murderer", 2, function()
+	if not IsLocalPlayerAlive() then return end
+	local m = FindMurderer()
+	if m then ResetPlayerV4(m) end
+end)
+AddFlatAction(TargetPage, "Reset Sheriff", 3, function()
+	if not IsLocalPlayerAlive() then return end
+	local s = FindSheriff()
+	if s then ResetPlayerV4(s) end
+end)
+AddFlatAction(TargetPage, "Reset Target (First 3 Words)", 4, function()
+	if not IsLocalPlayerAlive() then return end
+	local t = FindTargetByFirstThreeWords(State.targetQuery)
+	if t then ResetPlayerV4(t) end
+end)
+AddFlatToggle(TargetPage, "Auto Reset Murderer", 5, "autoResetMurd", nil)
+AddFlatToggle(TargetPage, "Auto Reset Sheriff", 6, "autoResetSheriff", nil)
+AddFlatToggle(TargetPage, "Auto Reset Target", 7, "autoResetTarget", nil)
+
+-- Roles & ESP (no + pin buttons on ESP rows; no outline)
+AddFlatToggle(RolesPage, "Player Role ESP", 1, "espEnabled", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "ESP Tracers", 2, "espTracers", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "Show Murderer (Red)", 3, "espMurderer", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "Show Sheriff (Blue)", 4, "espSheriff", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "Show Hero (Gold)", 5, "espHero", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "Show Innocent (Green)", 6, "espInnocent", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "Show Dead / Lobby (Grey)", 7, "espDead", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "ESP Highlight Aura", 8, "espHighlight", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "ESP Fill", 9, "espFill", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "ESP Show Name", 10, "espShowName", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "ESP Show Role", 11, "espShowRole", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "ESP Show Distance", 12, "espShowDistance", ForceEspRefresh, true)
+AddFlatToggle(RolesPage, "Gun Drop ESP", 13, "espGunDrop", ForceEspRefresh, true)
+
+AddFlatSpeedRow(PlayerPage, 1)
+AddFlatToggle(PlayerPage, "Noclip", 2, "noclip", nil)
+
+-- Misc (no + pin button on Anti-AFK)
+AddFlatToggle(MiscPage, "Anti-AFK", 1, "antiAfk", nil, true)
+AddFlatToggle(MiscPage, "Show Pinned '+' Buttons", 2, "showPins", function(on)
+	FloatLayer.Visible = on
+end, true)
+
+SelectSection("Main")
+
+_G.FreeStuffUnload = function()
+	_G.FreeStuffActive = false
+	for _, c in ipairs(Connections) do
+		pcall(function() c:Disconnect() end)
+	end
+	ClearESP()
+	if EspFolder then pcall(function() EspFolder:Destroy() end) end
+	if TracerGui then pcall(function() TracerGui:Destroy() end) end
+	if ScreenGui then pcall(function() ScreenGui:Destroy() end) end
+	pcall(function() Workspace.FallenPartsDestroyHeight = -500 end)
+end
